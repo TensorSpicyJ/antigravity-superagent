@@ -1,0 +1,14 @@
+{
+  "name": "antigravity-superagent",
+  "displayName": "反重力 Superagent",
+  "version": "0.2.0",
+  "description": "Unified Gemini × Codex multi-agent orchestration and DSH-Superagent × AITP research dashboard with Fast Path gates, zero-history blind reviews, and Chain-of-Recall visualization.",
+  "author": "TensorSpicyJ",
+  "repository": "https://github.com/TensorSpicyJ/antigravity-superagent",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Open the Superagent board and inspect active Mandates and Chain of Recall",
+    "Run an AITP Superagent cycle with Codex verification and independent blind review",
+    "Dispatch a bounded computation ticket to Codex and run Fast Path checks"
+  ]
+}

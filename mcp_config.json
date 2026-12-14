@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "antigravity-superagent": {
+      "command": "/usr/bin/python3",
+      "args": [
+        "${PLUGIN_ROOT}/server/mcp_server.py"
+      ],
+      "env": {
+        "SUPERAGENT_SPILL_ROOT": "${PLUGIN_DATA}/runs"
+      }
+    }
+  }
+}
