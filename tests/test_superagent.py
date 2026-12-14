@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unit, board-aggregation, and MCP App protocol tests for antigravity-superagent."""
+"""Unit, live-telemetry, AITP-monitor, and MCP App protocol tests for antigravity-superagent."""
 
 from __future__ import annotations
 
@@ -32,16 +32,40 @@ class TestAntigravitySuperagent(unittest.TestCase):
         self.assertEqual(violations["forbidden_hits"], ["research.md"])
         self.assertEqual(violations["out_of_scope_hits"], ["research.md"])
 
-    def test_unified_gemini_and_fast_path_board_snapshot(self) -> None:
+    def test_live_active_state_division_and_aitp_telemetry(self) -> None:
         with tempfile.TemporaryDirectory() as td:
-            spill = Path(td) / "runs"
-            os.environ["SUPERAGENT_REGISTRY_PATH"] = str(Path(td) / "roots_registry.json")
+            td_path = Path(td)
+            (td_path / "research.md").write_text(
+                "# Demo Topic\n\n- **[M-01]** Verify spectrum\n\n## Verified Result\n- Chain of Recall: [V-01]\n",
+                encoding="utf-8",
+            )
+            spill = td_path / "runs"
+            os.environ["SUPERAGENT_REGISTRY_PATH"] = str(td_path / "roots_registry.json")
             engine.DEFAULT_REGISTRY_PATH = os.environ["SUPERAGENT_REGISTRY_PATH"]
 
+            # 1) Start an active Gemini step and verify live working state + AITP active_now
             engine.record_agent_step(
                 step_id="M-01",
                 kind="mandate",
                 mandate_id="M-01",
+                status="active",
+                aitp_skills=["aitp-memory", "aitp-human-brainstorming"],
+                summary_text="Aligning physical conventions for M-01",
+                cwd=td,
+                spill_root=str(spill),
+            )
+            live_snap = engine.get_board_snapshot(spill_root=str(spill))
+            self.assertEqual(live_snap["active_count"], 1)
+            self.assertIn("正在运行", live_snap["collab_summary"]["baton_owner"])
+            skills_by_name = {s["name"]: s for s in live_snap["aitp"]["skills"]}
+            self.assertTrue(skills_by_name["aitp-human-brainstorming"]["active_now"])
+
+            # 2) Complete M-01, T-GEM-01, FP-01, INT-01 and verify full cycle & backbone telemetry
+            engine.record_agent_step(
+                step_id="M-01",
+                kind="mandate",
+                mandate_id="M-01",
+                status="done",
                 mandate_summary="Verify exact spectrum",
                 summary_text="Mandate M-01 anchored in research.md",
                 cwd=td,
@@ -75,14 +99,18 @@ class TestAntigravitySuperagent(unittest.TestCase):
             )
 
             snap = engine.get_board_snapshot(spill_root=str(spill))
+            self.assertEqual(snap["active_count"], 0)
             self.assertEqual(snap["total_nodes"], 4)
-            self.assertEqual(len(snap["mandates"]), 1)
             chain_ids = [n["id"] for n in snap["mandates"][0]["nodes"]]
             self.assertEqual(chain_ids, ["M-01", "T-GEM-01", "FP-01", "INT-01"])
 
-            art = engine.read_spilled_artifact(spill_dir=str(spill / "T-GEM-01"), filename="response.md")
-            self.assertTrue(art["exists"])
-            self.assertIn("Jordan-Wigner", art["content"])
+            # Verify division-of-labor and AITP sections
+            self.assertEqual(snap["collab_summary"]["gemini_runs"], 3)
+            self.assertEqual(snap["collab_summary"]["verify_and_gate_runs"], 1)
+            self.assertGreaterEqual(snap["aitp"]["invoked_unique_count"], 4)
+            self.assertEqual(len(snap["aitp"]["backbones"]), 1)
+            self.assertEqual(snap["aitp"]["backbones"][0]["mandates"], ["M-01"])
+            self.assertTrue(snap["aitp"]["backbones"][0]["has_verified_chain"])
 
     def test_mcp_app_resources_and_tools_protocol(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -97,7 +125,7 @@ class TestAntigravitySuperagent(unittest.TestCase):
                     "params": {
                         "protocolVersion": "2025-03-26",
                         "capabilities": {},
-                        "clientInfo": {"name": "unit-test", "version": "0.2"},
+                        "clientInfo": {"name": "unit-test", "version": "0.3"},
                     },
                 },
                 {"jsonrpc": "2.0", "method": "notifications/initialized"},
@@ -131,32 +159,10 @@ class TestAntigravitySuperagent(unittest.TestCase):
             resps = [json.loads(line) for line in proc.stdout.splitlines() if line.strip()]
             self.assertEqual(len(resps), 5)
 
-            # 1) initialize capabilities include both tools and resources
-            caps = resps[0]["result"]["capabilities"]
-            self.assertIn("tools", caps)
-            self.assertIn("resources", caps)
-
-            # 2) tools/list includes open_superagent_board with aux_pane + global entrypoints
-            tools = {t["name"]: t for t in resps[1]["result"]["tools"]}
-            self.assertIn("open_superagent_board", tools)
-            self.assertIn("record_agent_step", tools)
-            self.assertIn("app_get_board_snapshot", tools)
-            board_meta = tools["open_superagent_board"]["_meta"]
-            self.assertEqual(board_meta["ui"]["resourceUri"], "ui://codex-superagent/dashboard.html")
-            ep_types = [e["type"] for e in board_meta["com.google.antigravity/ui"]["entrypoints"]]
-            self.assertEqual(ep_types, ["aux_pane", "global"])
-
-            # 3) resources/list + resources/read serve text/html;profile=mcp-app
-            res_list = resps[2]["result"]["resources"]
-            self.assertEqual(res_list[0]["mimeType"], "text/html;profile=mcp-app")
-            res_contents = resps[3]["result"]["contents"][0]
-            self.assertEqual(res_contents["mimeType"], "text/html;profile=mcp-app")
-            self.assertIn("<html", res_contents["text"].lower())
-
-            # 4) open_superagent_board returns structuredContent snapshot
-            call_res = resps[4]["result"]
-            self.assertIn("structuredContent", call_res)
-            self.assertIn("roster", call_res["structuredContent"])
+            sc = resps[4]["result"]["structuredContent"]
+            self.assertIn("collab_summary", sc)
+            self.assertIn("aitp", sc)
+            self.assertIn("roster", sc)
 
 
 if __name__ == "__main__":

@@ -97,6 +97,8 @@ def main(argv: List[str] | None = None) -> int:
     p_step.add_argument("--summary", required=True)
     p_step.add_argument("--cwd", default=None)
     p_step.add_argument("--artifacts", nargs="*", default=None)
+    p_step.add_argument("--aitp-skills", nargs="*", default=None)
+    p_step.add_argument("--aitp-phase", default=None)
     p_step.add_argument("--implication", default=None)
     p_step.add_argument("--spill-root", default=engine.DEFAULT_SPILL_ROOT)
 
@@ -180,6 +182,8 @@ def main(argv: List[str] | None = None) -> int:
             summary_text=args.summary,
             cwd=args.cwd,
             artifacts=args.artifacts,
+            aitp_skills=args.aitp_skills,
+            aitp_phase=args.aitp_phase,
             proposed_implication=args.implication,
             spill_root=args.spill_root,
         )

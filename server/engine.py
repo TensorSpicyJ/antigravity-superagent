@@ -1,18 +1,11 @@
 #!/usr/bin/env python3
 """
-Unified execution & telemetry engine for 反重力 Superagent (Antigravity Superagent).
+Unified execution, live streaming & AITP telemetry engine for 反重力 Superagent.
 
-Unifies Gemini (Router / Theory & Literature Subagents / Workflows) and Codex CLI
-(Compute & Formal Proof Workers / Zero-History Blind Reviewers) + deterministic
-Fast Path gates into a single Chain-of-Recall ledger and live dashboard state.
-
-Implements all six DSH-Superagent bounded-autonomy primitives:
-  1. Router vs Worker separation
-  2. Mandate (M-xx) vs Ticket (T-xx) separation
-  3. Fast Path (FP-xx, zero-LLM) -> Slow Path (V-xx, blind adversarial review)
-  4. Inline & Spill (compact inline summaries; full logs/artifacts on disk)
-  5. Chain of Recall (recall.jsonl + active .active/ tracking across all models)
-  6. Subscription Without Authority (automatic post-run forbidden_paths guard)
+Unifies:
+  - Real-time Work Status (streaming Codex JSONL events, live active timers, check progress)
+  - Multi-Agent Division of Labor (5-lane responsibility, write authority, handoff state, workload split)
+  - AITP Invocation & Backbone Telemetry (7 core + 4 extension skills, 5-stage research cycle, research.md live inspection)
 """
 
 from __future__ import annotations
@@ -22,6 +15,7 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -49,8 +43,20 @@ def _default_spill_root() -> str:
     return str(Path.home() / ".cache" / "antigravity-superagent" / "runs")
 
 
+def _default_skills_dir() -> str:
+    env_dir = os.environ.get("SUPERAGENT_SKILLS_DIR")
+    if env_dir:
+        return env_dir
+    playground_skills = Path.home() / "Playground" / ".agents" / "skills"
+    if playground_skills.exists():
+        return str(playground_skills)
+    repo_skills = Path(__file__).resolve().parent.parent / "skills"
+    return str(repo_skills)
+
+
 DEFAULT_CODEX_BIN = _resolve_codex_bin()
 DEFAULT_SPILL_ROOT = _default_spill_root()
+DEFAULT_SKILLS_DIR = _default_skills_dir()
 DEFAULT_REGISTRY_PATH = os.environ.get(
     "SUPERAGENT_REGISTRY_PATH",
     str(Path(DEFAULT_SPILL_ROOT) / "roots_registry.json"),
@@ -61,6 +67,130 @@ DEFAULT_FORBIDDEN_PATTERNS = (
     "AGENTS.md",
     "research-knowledge/",
 )
+
+# Canonical AITP Core + Local Extension Catalog
+AITP_SKILL_CATALOG: List[Dict[str, str]] = [
+    {
+        "name": "aitp-memory",
+        "group": "core",
+        "phase": "memory",
+        "label": "记忆与研究循环",
+        "purpose": "恢复课题上下文、锚定 Mandate、裁决回写 research.md",
+    },
+    {
+        "name": "aitp-research",
+        "group": "core",
+        "phase": "research",
+        "label": "理论推导与计算",
+        "purpose": "解析推导、跨文献综合、判别计算、代码实现与基准测试",
+    },
+    {
+        "name": "aitp-verify",
+        "group": "core",
+        "phase": "verify",
+        "label": "科学核查与二读",
+        "purpose": "独立路径验算、数字溯源、引用核查与跨模型盲审裁决",
+    },
+    {
+        "name": "aitp-writing",
+        "group": "core",
+        "phase": "writing",
+        "label": "主笔记与手稿写作",
+        "purpose": "修订 research.md 论证结构、展开讲义推导与手稿输出",
+    },
+    {
+        "name": "aitp-human-brainstorming",
+        "group": "core",
+        "phase": "brainstorm",
+        "label": "科研路线共创",
+        "purpose": "与研究者对齐关键物理假设、分叉路线与成功判据",
+    },
+    {
+        "name": "aitp-human-learning",
+        "group": "core",
+        "phase": "brainstorm",
+        "label": "概念推演伴学",
+        "purpose": "按前置基础拆解物理概念难点与针对性反馈",
+    },
+    {
+        "name": "aitp-distill",
+        "group": "core",
+        "phase": "distill",
+        "label": "方法提炼沉淀",
+        "purpose": "将实战验证过的非显见诊断与防错流程固化为新 Skill",
+    },
+    {
+        "name": "aitp-superagent",
+        "group": "extension",
+        "phase": "memory",
+        "label": "DSH-Superagent 编排",
+        "purpose": "六大有界自治原语、Mandate/Ticket 门控与多模型调度",
+    },
+    {
+        "name": "codex-collab",
+        "group": "extension",
+        "phase": "research",
+        "label": "Gemini×Codex 协同",
+        "purpose": "异构双脑派单、权限分级与 Fast-Path 失败自修闭环",
+    },
+    {
+        "name": "experimental-data-analysis",
+        "group": "extension",
+        "phase": "research",
+        "label": "实验数据分析",
+        "purpose": "实验样品溯源、处理敏感性量化与候选物理点提炼",
+    },
+    {
+        "name": "experimental-paper-development",
+        "group": "extension",
+        "phase": "writing",
+        "label": "实验论文发展",
+        "purpose": "围绕选定物理主线组织实验证据链与整篇手稿",
+    },
+]
+
+LANE_DEFINITIONS: List[Dict[str, str]] = [
+    {
+        "lane": "router",
+        "title": "Router / 总控协调者",
+        "engine": "Gemini",
+        "charter": "把握全局物理图像、锚定 Mandate (M-xx)、拆解派单、唯一写回 research.md",
+        "authority": "👑 主笔记唯一写手 (research.md)",
+        "handoff_to": "Gemini / Codex Workers",
+    },
+    {
+        "lane": "gemini_worker",
+        "title": "理论与文献 Worker",
+        "engine": "Gemini",
+        "charter": "跨文献长上下文综合、能标/对称性定调、理论草稿与讲义推演",
+        "authority": "✍️ 分支笔记只写 (禁改主线)",
+        "handoff_to": "Fast Path / Router",
+    },
+    {
+        "lane": "codex_worker",
+        "title": "计算与形式化 Worker",
+        "engine": "Codex (GPT)",
+        "charter": "SymPy/NumPy 符号数值验算、硬核算法与重构、Lean 4 形式化证明攻坚",
+        "authority": "🛠️ 受限目录写入 (allowed_paths)",
+        "handoff_to": "Fast Path Gate (FP-xx)",
+    },
+    {
+        "lane": "fast_path",
+        "title": "Fast Path 确定性门控",
+        "engine": "Zero-LLM",
+        "charter": "零大模型确定性硬检查（量纲/极限/单测/脚本退出码/Lean 编译），失败直接打回",
+        "authority": "⚡ 零 LLM 自动校验沙箱",
+        "handoff_to": "通过→盲审 | 失败→打回自修",
+    },
+    {
+        "lane": "blind_reviewer",
+        "title": "独立对抗盲审 Reviewer",
+        "engine": "Codex (Read-Only)",
+        "charter": "零主对话历史、只读临时会话独立二读（aitp-verify），专抓符号/极限漏洞与反例",
+        "authority": "🔒 严格只读 + Ephemeral 零记忆",
+        "handoff_to": "Router 裁决并入 / 人类拍板",
+    },
+]
 
 BLIND_REVIEW_SCHEMA: Dict[str, Any] = {
     "type": "object",
@@ -79,10 +209,7 @@ BLIND_REVIEW_SCHEMA: Dict[str, Any] = {
             "enum": ["pass", "pass_with_caveats", "revise", "block"],
         },
         "summary": {"type": "string"},
-        "checked_items": {
-            "type": "array",
-            "items": {"type": "string"},
-        },
+        "checked_items": {"type": "array", "items": {"type": "string"}},
         "findings": {
             "type": "array",
             "items": {
@@ -90,10 +217,7 @@ BLIND_REVIEW_SCHEMA: Dict[str, Any] = {
                 "additionalProperties": False,
                 "required": ["severity", "location", "issue", "evidence", "suggested_fix"],
                 "properties": {
-                    "severity": {
-                        "type": "string",
-                        "enum": ["blocking", "important", "minor"],
-                    },
+                    "severity": {"type": "string", "enum": ["blocking", "important", "minor"]},
                     "location": {"type": "string"},
                     "issue": {"type": "string"},
                     "evidence": {"type": "string"},
@@ -101,10 +225,7 @@ BLIND_REVIEW_SCHEMA: Dict[str, Any] = {
                 },
             },
         },
-        "unchecked_items": {
-            "type": "array",
-            "items": {"type": "string"},
-        },
+        "unchecked_items": {"type": "array", "items": {"type": "string"}},
         "recommended_next_action": {"type": "string"},
     },
 }
@@ -112,6 +233,16 @@ BLIND_REVIEW_SCHEMA: Dict[str, Any] = {
 
 def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def _parse_iso_epoch(ts: str) -> Optional[float]:
+    if not ts:
+        return None
+    try:
+        s = ts.replace("Z", "+00:00")
+        return datetime.fromisoformat(s).timestamp()
+    except Exception:
+        return None
 
 
 def make_run_id(prefix: str) -> str:
@@ -131,13 +262,33 @@ def _clean_env(extra_env: Optional[Dict[str, str]] = None) -> Dict[str, str]:
     return env
 
 
+def _infer_aitp_metadata(
+    kind: str,
+    explicit_skills: Optional[List[str]] = None,
+    explicit_phase: Optional[str] = None,
+) -> Tuple[List[str], str]:
+    default_map: Dict[str, Tuple[List[str], str]] = {
+        "mandate": (["aitp-memory", "aitp-superagent"], "memory"),
+        "gemini_ticket": (["aitp-research", "aitp-superagent"], "research"),
+        "ticket": (["aitp-research", "codex-collab", "aitp-superagent"], "research"),
+        "ticket_reply": (["aitp-research", "codex-collab"], "research"),
+        "fast_path_gate": (["aitp-verify", "aitp-research"], "verify"),
+        "blind_review": (["aitp-verify", "aitp-superagent", "codex-collab"], "verify"),
+        "integration": (["aitp-memory", "aitp-writing"], "writing"),
+        "note": (["aitp-memory"], "memory"),
+    }
+    def_skills, def_phase = default_map.get(kind, (["aitp-superagent"], "research"))
+    skills = list(dict.fromkeys((explicit_skills or []) + def_skills)) if explicit_skills else list(def_skills)
+    phase = explicit_phase or def_phase
+    return skills, phase
+
+
 # ---------------------------------------------------------------------------
-# Spill-Root Registry & Race-Free Active Worker Tracking
+# Spill-Root Registry & Real-Time Active Worker Streaming Telemetry
 # ---------------------------------------------------------------------------
 
 
 def register_spill_root(spill_root: Path, label: Optional[str] = None) -> None:
-    """Record a spill_root in roots_registry.json so the UI discovers all topics."""
     reg_path = Path(DEFAULT_REGISTRY_PATH)
     try:
         reg_path.parent.mkdir(parents=True, exist_ok=True)
@@ -159,13 +310,7 @@ def register_spill_root(spill_root: Path, label: Optional[str] = None) -> None:
                 updated = True
                 break
         if not updated:
-            roots.append(
-                {
-                    "path": resolved,
-                    "label": inferred_label,
-                    "updated_at": utc_now(),
-                }
-            )
+            roots.append({"path": resolved, "label": inferred_label, "updated_at": utc_now()})
         data["roots"] = roots[-40:]
         tmp = reg_path.with_suffix(".tmp")
         tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -219,15 +364,74 @@ def list_registered_roots(include_root: Optional[str] = None) -> List[Dict[str, 
     return sorted(seen.values(), key=lambda x: (x.get("updated_at") or "", x["path"]), reverse=True)
 
 
-def _start_active_run(spill_root: Path, run_id: str, meta: Dict[str, Any]) -> Path:
+def _active_marker_path(spill_root: Path, run_id: str) -> Path:
     active_dir = spill_root / ".active"
     active_dir.mkdir(parents=True, exist_ok=True)
     safe_id = re.sub(r"[^a-zA-Z0-9._-]+", "_", run_id)
-    marker = active_dir / f"{safe_id}.json"
-    payload = {"id": run_id, "started_at": utc_now(), "pid": os.getpid(), **meta}
-    marker.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+    return active_dir / f"{safe_id}.json"
+
+
+def _write_json_atomic(target: Path, payload: Dict[str, Any]) -> None:
+    try:
+        tmp = target.with_suffix(f".{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(target)
+    except OSError:
+        pass
+
+
+def _start_active_run(
+    spill_root: Path,
+    run_id: str,
+    meta: Dict[str, Any],
+    *,
+    track_pid: bool = True,
+) -> Path:
+    marker = _active_marker_path(spill_root, run_id)
+    now = utc_now()
+    payload = {
+        "id": run_id,
+        "started_at": now,
+        "heartbeat_at": now,
+        "pid": os.getpid() if track_pid else None,
+        "event_count": 0,
+        "live_action": meta.get("live_action") or "Initializing worker...",
+        "recent_actions": [meta.get("live_action") or "Initializing worker..."],
+        **meta,
+    }
+    _write_json_atomic(marker, payload)
     register_spill_root(spill_root)
     return marker
+
+
+def _update_active_run(
+    marker: Optional[Path],
+    *,
+    live_action: Optional[str] = None,
+    event_count: Optional[int] = None,
+    thread_id: Optional[str] = None,
+    extra: Optional[Dict[str, Any]] = None,
+) -> None:
+    if marker is None or not marker.exists():
+        return
+    try:
+        payload = json.loads(marker.read_text(encoding="utf-8"))
+    except Exception:
+        return
+    payload["heartbeat_at"] = utc_now()
+    if live_action:
+        payload["live_action"] = live_action
+        recent = list(payload.get("recent_actions") or [])
+        if not recent or recent[-1] != live_action:
+            recent.append(live_action)
+        payload["recent_actions"] = recent[-8:]
+    if event_count is not None:
+        payload["event_count"] = event_count
+    if thread_id:
+        payload["thread_id"] = thread_id
+    if extra:
+        payload.update(extra)
+    _write_json_atomic(marker, payload)
 
 
 def _finish_active_run(marker: Optional[Path]) -> None:
@@ -242,8 +446,11 @@ def _read_active_runs(spill_root: Path) -> List[Dict[str, Any]]:
     active_dir = spill_root / ".active"
     if not active_dir.exists():
         return []
+    now_epoch = time.time()
     active: List[Dict[str, Any]] = []
     for p in sorted(active_dir.glob("*.json")):
+        if p.name.endswith(".tmp"):
+            continue
         try:
             rec = json.loads(p.read_text(encoding="utf-8"))
         except Exception:
@@ -253,7 +460,6 @@ def _read_active_runs(spill_root: Path) -> List[Dict[str, Any]]:
             try:
                 os.kill(pid, 0)
             except ProcessLookupError:
-                # Clean up stale marker left by a killed process
                 try:
                     p.unlink(missing_ok=True)
                 except OSError:
@@ -261,9 +467,171 @@ def _read_active_runs(spill_root: Path) -> List[Dict[str, Any]]:
                 continue
             except PermissionError:
                 pass
+        else:
+            # Non-PID Gemini step markers expire automatically after 30 minutes if left open
+            hb = _parse_iso_epoch(str(rec.get("heartbeat_at") or rec.get("started_at") or ""))
+            if hb and (now_epoch - hb) > 1800:
+                try:
+                    p.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                continue
+        started_ep = _parse_iso_epoch(str(rec.get("started_at") or ""))
+        rec["elapsed_seconds"] = round(max(0.0, now_epoch - started_ep), 1) if started_ep else 0.0
         rec["spill_root"] = str(spill_root)
+        rec["topic_label"] = _infer_root_label(spill_root)
         active.append(rec)
     return active
+
+
+def _summarize_codex_live_event(ev: Dict[str, Any]) -> Tuple[Optional[str], Optional[str]]:
+    """Return (live_action_description, thread_id_if_found) from a Codex JSONL event."""
+    ev_type = str(ev.get("type") or "")
+    tid: Optional[str] = None
+    if ev_type == "thread.started":
+        tid = ev.get("thread_id") or ev.get("threadId")
+        return f"Session initialized ({str(tid)[:12]}…)", tid
+    if ev_type == "turn.started":
+        return "Analyzing context & planning turn...", None
+    if ev_type in ("item.started", "item.updated", "item.completed"):
+        item = ev.get("item") or {}
+        itype = str(item.get("type") or "")
+        verb = "Finished" if ev_type == "item.completed" else "Running"
+        if itype == "reasoning":
+            txt = str(item.get("text") or "").strip().splitlines()
+            first = txt[0][:90] if txt else "deep reasoning"
+            return f"Reasoning: {first}", None
+        if itype in ("command_execution", "local_shell_call"):
+            cmd = str(item.get("command") or item.get("action") or "").strip()
+            cmd_one = " ".join(cmd.split())[:110]
+            rc = item.get("exit_code")
+            suffix = f" (exit {rc})" if (ev_type == "item.completed" and rc is not None) else ""
+            return f"{verb} shell: $ {cmd_one}{suffix}", None
+        if itype in ("file_change", "patch_apply"):
+            changes = item.get("changes") or []
+            if isinstance(changes, list) and changes:
+                paths = [str(c.get("path") or "") for c in changes[:3] if isinstance(c, dict)]
+                return f"{verb} file edit: {', '.join(paths)}", None
+            return f"{verb} workspace file edit", None
+        if itype == "mcp_tool_call":
+            tname = item.get("tool") or item.get("name") or "mcp_tool"
+            return f"{verb} MCP tool: {tname}", None
+        if itype in ("agent_message", "message"):
+            txt = str(item.get("text") or "").strip()
+            preview = " ".join(txt.split())[:95]
+            return f"Drafted response: {preview}", None
+    if ev_type == "turn.completed":
+        return "Turn completed; finalizing artifacts...", None
+    return None, None
+
+
+def _run_streaming_codex(
+    *,
+    cmd: List[str],
+    prompt_text: str,
+    cwd: Path,
+    events_path: Path,
+    stderr_path: Path,
+    marker: Optional[Path],
+    timeout_seconds: int,
+) -> Tuple[int, bool, str, str]:
+    """
+    Execute Codex CLI while streaming JSONL stdout line-by-line to disk and updating
+    the live `.active/<id>.json` telemetry marker in real time.
+    """
+    proc = subprocess.Popen(
+        cmd,
+        cwd=str(cwd),
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        bufsize=1,
+        env=_clean_env(),
+    )
+
+    stdout_lines: List[str] = []
+    stderr_chunks: List[str] = []
+
+    def _feed_stdin() -> None:
+        try:
+            if proc.stdin:
+                proc.stdin.write(prompt_text)
+                proc.stdin.close()
+        except Exception:
+            pass
+
+    def _drain_stderr() -> None:
+        try:
+            if proc.stderr:
+                with stderr_path.open("w", encoding="utf-8") as ef:
+                    for line in proc.stderr:
+                        stderr_chunks.append(line)
+                        ef.write(line)
+                        ef.flush()
+        except Exception:
+            pass
+
+    def _drain_stdout() -> None:
+        ev_count = 0
+        last_hb = 0.0
+        try:
+            if proc.stdout:
+                with events_path.open("w", encoding="utf-8") as out_f:
+                    for line in proc.stdout:
+                        stdout_lines.append(line)
+                        out_f.write(line)
+                        out_f.flush()
+                        s = line.strip()
+                        if s.startswith("{"):
+                            try:
+                                ev = json.loads(s)
+                            except json.JSONDecodeError:
+                                continue
+                            ev_count += 1
+                            action, tid = _summarize_codex_live_event(ev)
+                            now_m = time.monotonic()
+                            if action or tid or (now_m - last_hb > 1.0):
+                                _update_active_run(
+                                    marker,
+                                    live_action=action,
+                                    event_count=ev_count,
+                                    thread_id=tid,
+                                )
+                                last_hb = now_m
+        except Exception:
+            pass
+
+    t_in = threading.Thread(target=_feed_stdin, daemon=True)
+    t_err = threading.Thread(target=_drain_stderr, daemon=True)
+    t_out = threading.Thread(target=_drain_stdout, daemon=True)
+    t_in.start()
+    t_err.start()
+    t_out.start()
+
+    timed_out = False
+    try:
+        exit_code = proc.wait(timeout=timeout_seconds)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        exit_code = 124
+        proc.kill()
+        proc.wait(timeout=5)
+        stderr_chunks.append(f"\n[superagent] Timed out after {timeout_seconds}s\n")
+
+    t_out.join(timeout=3)
+    t_err.join(timeout=3)
+
+    stderr_full = "".join(stderr_chunks)
+    if not stderr_full.strip() and stderr_path.exists():
+        try:
+            stderr_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+    elif timed_out:
+        stderr_path.write_text(stderr_full, encoding="utf-8")
+
+    return exit_code, timed_out, "".join(stdout_lines), stderr_full
 
 
 # ---------------------------------------------------------------------------
@@ -543,14 +911,11 @@ def record_agent_step(
     summary_text: str,
     cwd: Optional[str] = None,
     artifacts: Optional[List[str]] = None,
+    aitp_skills: Optional[List[str]] = None,
+    aitp_phase: Optional[str] = None,
     proposed_implication: Optional[str] = None,
     spill_root: str = DEFAULT_SPILL_ROOT,
 ) -> Dict[str, Any]:
-    """
-    Record a Gemini Router / Gemini Subagent / Mandate / Integration step into the
-    exact same spill directory and recall.jsonl ledger as Codex runs, so the single
-    Superagent dashboard renders all models and phases uniformly.
-    """
     allowed_kinds = ("mandate", "gemini_ticket", "integration", "note")
     if kind not in allowed_kinds:
         raise ValueError(f"Unsupported step kind '{kind}'; must be one of {allowed_kinds}.")
@@ -566,12 +931,35 @@ def record_agent_step(
     run_dir = spill_root_path / sid
     run_dir.mkdir(parents=True, exist_ok=True)
 
+    resolved_cwd = str(Path(cwd).resolve()) if cwd else str(Path.cwd())
+    artifact_list = list(artifacts or [])
+    skills_used, phase_used = _infer_aitp_metadata(kind, aitp_skills, aitp_phase)
+
+    # Manage live active state when Gemini reports status="active" vs completion
+    marker_path = _active_marker_path(spill_root_path, sid)
+    if status == "active":
+        _start_active_run(
+            spill_root_path,
+            sid,
+            {
+                "kind": kind,
+                "mandate_id": mandate_id,
+                "worker_role": worker_role,
+                "worker_model": worker_model,
+                "cwd": resolved_cwd,
+                "aitp_skills": skills_used,
+                "aitp_phase": phase_used,
+                "live_action": summary_text.strip()[:160],
+                "task_preview": summary_text.strip()[:220],
+            },
+            track_pid=False,
+        )
+    else:
+        _finish_active_run(marker_path)
+
     now = utc_now()
     resp_path = run_dir / "response.md"
     resp_path.write_text(summary_text.strip() + "\n", encoding="utf-8")
-
-    resolved_cwd = str(Path(cwd).resolve()) if cwd else str(Path.cwd())
-    artifact_list = list(artifacts or [])
 
     record_summary: Dict[str, Any] = {
         "kind": kind,
@@ -584,9 +972,11 @@ def record_agent_step(
         "worker_model": worker_model,
         "status": status,
         "cwd": resolved_cwd,
+        "aitp_skills": skills_used,
+        "aitp_phase": phase_used,
         "exit_code": 0 if status in ("done", "active") else 1,
         "started_at": now,
-        "finished_at": now,
+        "finished_at": "" if status == "active" else now,
         "duration_seconds": 0.0,
         "changed_files": artifact_list,
         "authority_violations": {"forbidden_hits": [], "out_of_scope_hits": []},
@@ -598,25 +988,28 @@ def record_agent_step(
     (run_dir / "summary.json").write_text(
         json.dumps(record_summary, indent=2, ensure_ascii=False), encoding="utf-8"
     )
-    _append_recall(
-        spill_root_path,
-        {
-            "ts": now,
-            "id": sid,
-            "kind": kind,
-            "mandate_id": mandate_id,
-            "mandate_summary": record_summary["mandate_summary"],
-            "parent_ticket_id": parent_ticket_id,
-            "worker_role": worker_role,
-            "worker_model": worker_model,
-            "status": status,
-            "exit_code": record_summary["exit_code"],
-            "changed_files": artifact_list,
-            "authority_ok": True,
-            "spill_dir": str(run_dir),
-            "response_path": str(resp_path),
-        },
-    )
+    if status != "active":
+        _append_recall(
+            spill_root_path,
+            {
+                "ts": now,
+                "id": sid,
+                "kind": kind,
+                "mandate_id": mandate_id,
+                "mandate_summary": record_summary["mandate_summary"],
+                "parent_ticket_id": parent_ticket_id,
+                "worker_role": worker_role,
+                "worker_model": worker_model,
+                "status": status,
+                "aitp_skills": skills_used,
+                "aitp_phase": phase_used,
+                "exit_code": record_summary["exit_code"],
+                "changed_files": artifact_list,
+                "authority_ok": True,
+                "spill_dir": str(run_dir),
+                "response_path": str(resp_path),
+            },
+        )
     return record_summary
 
 
@@ -636,6 +1029,8 @@ def codex_dispatch(
     done_criteria: Optional[List[str]] = None,
     context_files: Optional[List[str]] = None,
     extra_constraints: Optional[List[str]] = None,
+    aitp_skills: Optional[List[str]] = None,
+    aitp_phase: Optional[str] = None,
     output_schema: Optional[Dict[str, Any]] = None,
     worktree: bool = False,
     ephemeral: bool = False,
@@ -659,6 +1054,8 @@ def codex_dispatch(
     spill_root_path = Path(spill_root).resolve()
     run_dir = spill_root_path / tid
     run_dir.mkdir(parents=True, exist_ok=True)
+
+    skills_used, phase_used = _infer_aitp_metadata(active_kind, aitp_skills, aitp_phase)
 
     prompt_text = raw_prompt_override or build_ticket_prompt(
         ticket_id=tid,
@@ -714,7 +1111,6 @@ def codex_dispatch(
 
     started_at = utc_now()
     t0 = time.monotonic()
-    timed_out = False
     marker = _start_active_run(
         spill_root_path,
         tid,
@@ -722,46 +1118,30 @@ def codex_dispatch(
             "kind": active_kind,
             "mandate_id": mandate_id,
             "worker_role": worker_role,
-            "worker_model": model or "codex",
+            "worker_model": model or "codex-default",
             "sandbox": sandbox,
+            "allowed_paths": allowed_paths or [],
+            "aitp_skills": skills_used,
+            "aitp_phase": phase_used,
             "cwd": str(cwd_path),
+            "live_action": "Spawning Codex CLI process...",
             "task_preview": task.strip()[:220],
         },
     )
     try:
-        try:
-            proc = subprocess.run(
-                cmd,
-                input=prompt_text,
-                capture_output=True,
-                text=True,
-                timeout=timeout_seconds,
-                env=_clean_env(),
-            )
-            exit_code = proc.returncode
-            stdout = proc.stdout
-            stderr = proc.stderr
-        except subprocess.TimeoutExpired as exc:
-            timed_out = True
-            exit_code = 124
-            stdout = (
-                exc.stdout.decode("utf-8", errors="replace")
-                if isinstance(exc.stdout, bytes)
-                else (exc.stdout or "")
-            )
-            stderr = (
-                exc.stderr.decode("utf-8", errors="replace")
-                if isinstance(exc.stderr, bytes)
-                else (exc.stderr or "")
-            ) + f"\n[superagent] Timed out after {timeout_seconds}s"
+        exit_code, timed_out, stdout, _stderr = _run_streaming_codex(
+            cmd=cmd,
+            prompt_text=prompt_text,
+            cwd=cwd_path,
+            events_path=run_dir / "events.jsonl",
+            stderr_path=run_dir / "stderr.log",
+            marker=marker,
+            timeout_seconds=timeout_seconds,
+        )
     finally:
         _finish_active_run(marker)
 
     duration_s = round(time.monotonic() - t0, 2)
-
-    (run_dir / "events.jsonl").write_text(stdout, encoding="utf-8")
-    if stderr:
-        (run_dir / "stderr.log").write_text(stderr, encoding="utf-8")
 
     parsed = _parse_codex_jsonl(stdout)
     final_response = ""
@@ -803,6 +1183,9 @@ def codex_dispatch(
         "worker_role": worker_role,
         "worker_model": model or "codex-default",
         "sandbox": sandbox,
+        "allowed_paths": allowed_paths or [],
+        "aitp_skills": skills_used,
+        "aitp_phase": phase_used,
         "model": model or "codex-default",
         "cwd": str(cwd_path),
         "thread_id": parsed["thread_id"],
@@ -838,6 +1221,9 @@ def codex_dispatch(
                 "worker_role": worker_role,
                 "worker_model": summary["worker_model"],
                 "sandbox": sandbox,
+                "allowed_paths": allowed_paths or [],
+                "aitp_skills": skills_used,
+                "aitp_phase": phase_used,
                 "exit_code": exit_code,
                 "duration_seconds": duration_s,
                 "changed_files": changed_files,
@@ -860,6 +1246,8 @@ def codex_reply(
     mandate_id: str = "M-00",
     parent_ticket_id: Optional[str] = None,
     model: Optional[str] = None,
+    aitp_skills: Optional[List[str]] = None,
+    aitp_phase: Optional[str] = None,
     output_schema: Optional[Dict[str, Any]] = None,
     timeout_seconds: int = 600,
     spill_root: str = DEFAULT_SPILL_ROOT,
@@ -870,6 +1258,8 @@ def codex_reply(
     spill_root_path = Path(spill_root).resolve()
     run_dir = spill_root_path / tid
     run_dir.mkdir(parents=True, exist_ok=True)
+
+    skills_used, phase_used = _infer_aitp_metadata("ticket_reply", aitp_skills, aitp_phase)
 
     (run_dir / "prompt.md").write_text(message, encoding="utf-8")
     last_msg_path = run_dir / "response.md"
@@ -898,7 +1288,6 @@ def codex_reply(
 
     started_at = utc_now()
     t0 = time.monotonic()
-    timed_out = False
     marker = _start_active_run(
         spill_root_path,
         tid,
@@ -906,46 +1295,28 @@ def codex_reply(
             "kind": "ticket_reply",
             "mandate_id": mandate_id,
             "worker_role": "Codex Worker (Repair/Reply)",
-            "worker_model": model or "codex",
+            "worker_model": model or "codex-default",
+            "aitp_skills": skills_used,
+            "aitp_phase": phase_used,
             "cwd": str(cwd_path),
+            "live_action": f"Resuming Codex thread {thread_id[:12]}…",
             "task_preview": message.strip()[:220],
         },
     )
     try:
-        try:
-            proc = subprocess.run(
-                cmd,
-                cwd=str(cwd_path),
-                input=message,
-                capture_output=True,
-                text=True,
-                timeout=timeout_seconds,
-                env=_clean_env(),
-            )
-            exit_code = proc.returncode
-            stdout = proc.stdout
-            stderr = proc.stderr
-        except subprocess.TimeoutExpired as exc:
-            timed_out = True
-            exit_code = 124
-            stdout = (
-                exc.stdout.decode("utf-8", errors="replace")
-                if isinstance(exc.stdout, bytes)
-                else (exc.stdout or "")
-            )
-            stderr = (
-                exc.stderr.decode("utf-8", errors="replace")
-                if isinstance(exc.stderr, bytes)
-                else (exc.stderr or "")
-            ) + f"\n[superagent] Timed out after {timeout_seconds}s"
+        exit_code, timed_out, stdout, _stderr = _run_streaming_codex(
+            cmd=cmd,
+            prompt_text=message,
+            cwd=cwd_path,
+            events_path=run_dir / "events.jsonl",
+            stderr_path=run_dir / "stderr.log",
+            marker=marker,
+            timeout_seconds=timeout_seconds,
+        )
     finally:
         _finish_active_run(marker)
 
     duration_s = round(time.monotonic() - t0, 2)
-
-    (run_dir / "events.jsonl").write_text(stdout, encoding="utf-8")
-    if stderr:
-        (run_dir / "stderr.log").write_text(stderr, encoding="utf-8")
 
     parsed = _parse_codex_jsonl(stdout)
     final_response = ""
@@ -973,6 +1344,8 @@ def codex_reply(
         "parent_ticket_id": parent_ticket_id,
         "worker_role": "Codex Worker (Reply)",
         "worker_model": model or "codex-default",
+        "aitp_skills": skills_used,
+        "aitp_phase": phase_used,
         "thread_id": parsed["thread_id"] or thread_id,
         "cwd": str(cwd_path),
         "exit_code": exit_code,
@@ -1001,6 +1374,8 @@ def codex_reply(
             "parent_ticket_id": parent_ticket_id,
             "worker_role": summary["worker_role"],
             "worker_model": summary["worker_model"],
+            "aitp_skills": skills_used,
+            "aitp_phase": phase_used,
             "thread_id": summary["thread_id"],
             "exit_code": exit_code,
             "duration_seconds": duration_s,
@@ -1023,6 +1398,7 @@ def codex_blind_review(
     review_id: Optional[str] = None,
     domain: str = "theoretical physics & scientific computing",
     extra_criteria: Optional[List[str]] = None,
+    aitp_skills: Optional[List[str]] = None,
     model: Optional[str] = None,
     reasoning_effort: Optional[str] = "high",
     timeout_seconds: int = 600,
@@ -1030,6 +1406,7 @@ def codex_blind_review(
     codex_bin: str = DEFAULT_CODEX_BIN,
 ) -> Dict[str, Any]:
     vid = review_id or make_run_id("V")
+    skills_used, phase_used = _infer_aitp_metadata("blind_review", aitp_skills, "verify")
     lines = [
         f"# Independent Blind Review [{vid}] (Mandate [{mandate_id}])",
         f"You are an independent adversarial reviewer in {domain}.",
@@ -1068,6 +1445,8 @@ def codex_blind_review(
         sandbox="read-only",
         model=model,
         reasoning_effort=reasoning_effort,
+        aitp_skills=skills_used,
+        aitp_phase=phase_used,
         output_schema=BLIND_REVIEW_SCHEMA,
         ephemeral=True,
         timeout_seconds=timeout_seconds,
@@ -1081,6 +1460,8 @@ def codex_blind_review(
     result["review_id"] = vid
     result["parent_ticket_id"] = parent_ticket_id
     result["target_files"] = target_files
+    result["aitp_skills"] = skills_used
+    result["aitp_phase"] = phase_used
 
     run_dir = Path(result["spill_dir"])
     (run_dir / "summary.json").write_text(
@@ -1096,6 +1477,8 @@ def codex_blind_review(
             "parent_ticket_id": parent_ticket_id,
             "worker_role": result["worker_role"],
             "worker_model": result.get("worker_model", "codex-default"),
+            "aitp_skills": skills_used,
+            "aitp_phase": phase_used,
             "target_files": target_files,
             "verdict": (result.get("structured_response") or {}).get("verdict"),
             "exit_code": result["exit_code"],
@@ -1114,6 +1497,7 @@ def fast_path_gate(
     mandate_id: str = "M-00",
     parent_ticket_id: Optional[str] = None,
     gate_id: Optional[str] = None,
+    aitp_skills: Optional[List[str]] = None,
     spill_root: str = DEFAULT_SPILL_ROOT,
 ) -> Dict[str, Any]:
     gid = gate_id or make_run_id("FP")
@@ -1122,6 +1506,7 @@ def fast_path_gate(
     run_dir = spill_root_path / gid
     run_dir.mkdir(parents=True, exist_ok=True)
 
+    skills_used, phase_used = _infer_aitp_metadata("fast_path_gate", aitp_skills, "verify")
     results: List[Dict[str, Any]] = []
     all_passed = True
     started_at = utc_now()
@@ -1135,7 +1520,10 @@ def fast_path_gate(
             "mandate_id": mandate_id,
             "worker_role": "Fast Path Gate (Zero-LLM)",
             "worker_model": "deterministic",
+            "aitp_skills": skills_used,
+            "aitp_phase": phase_used,
             "cwd": str(cwd_path),
+            "live_action": f"Starting {len(checks)} deterministic check(s)...",
             "task_preview": ", ".join(str(c.get("name") or "check") for c in checks)[:220],
         },
     )
@@ -1146,6 +1534,12 @@ def fast_path_gate(
             timeout_s = int(chk.get("timeout_seconds") or 120)
             safe_name = re.sub(r"[^a-zA-Z0-9._-]+", "_", name).strip("_") or f"check_{idx}"
             log_path = run_dir / f"{idx:02d}-{safe_name}.log"
+
+            _update_active_run(
+                marker,
+                live_action=f"[{idx}/{len(checks)}] Running {name}: $ {cmd_str[:90]}",
+                event_count=idx,
+            )
 
             t0 = time.monotonic()
             timed_out = False
@@ -1213,6 +1607,8 @@ def fast_path_gate(
         "parent_ticket_id": parent_ticket_id,
         "worker_role": "Fast Path Gate (Zero-LLM)",
         "worker_model": "deterministic",
+        "aitp_skills": skills_used,
+        "aitp_phase": phase_used,
         "cwd": str(cwd_path),
         "passed": all_passed,
         "total_checks": len(results),
@@ -1236,6 +1632,8 @@ def fast_path_gate(
             "parent_ticket_id": parent_ticket_id,
             "worker_role": summary["worker_role"],
             "worker_model": "deterministic",
+            "aitp_skills": skills_used,
+            "aitp_phase": phase_used,
             "passed": all_passed,
             "duration_seconds": total_dur,
             "failed_checks": summary["failed_checks"],
@@ -1277,7 +1675,7 @@ def recall_lookup(
 
 
 # ---------------------------------------------------------------------------
-# Unified Dashboard Aggregator (for MCP App Side-Pane & Global UI)
+# Unified Dashboard Aggregator: Live Status + Division Matrix + AITP Monitor
 # ---------------------------------------------------------------------------
 
 
@@ -1295,7 +1693,7 @@ def _classify_lane(kind: str, worker_role: str = "", worker_model: str = "") -> 
 
 def _node_status(node: Dict[str, Any]) -> str:
     kind = node.get("kind", "")
-    if node.get("is_active"):
+    if node.get("is_active") or node.get("status") == "active":
         return "working"
     if kind == "fast_path_gate":
         return "pass" if node.get("passed") else "fail"
@@ -1306,7 +1704,7 @@ def _node_status(node: Dict[str, Any]) -> str:
         return "pass" if node.get("exit_code", 0) == 0 else "fail"
     if kind in ("mandate", "gemini_ticket", "integration", "note"):
         st = node.get("status", "done")
-        return "pass" if st in ("done", "active") else "fail"
+        return "pass" if st == "done" else ("working" if st == "active" else "fail")
     auth = node.get("authority_violations") or {}
     if auth.get("forbidden_hits"):
         return "authority_alert"
@@ -1314,7 +1712,6 @@ def _node_status(node: Dict[str, Any]) -> str:
 
 
 def _compact_node(summary: Dict[str, Any], spill_root: Path) -> Dict[str, Any]:
-    """Produce a bounded, UI-ready node dict (staying well under 1 MiB total result cap)."""
     nid = (
         summary.get("id")
         or summary.get("review_id")
@@ -1331,17 +1728,24 @@ def _compact_node(summary: Dict[str, Any], spill_root: Path) -> Dict[str, Any]:
         "blind_review": "Independent Adversarial Reviewer (Codex)",
     }.get(kind, "Compute Worker (Codex)")
     model = summary.get("worker_model") or summary.get("model") or (
-        "gemini" if kind in ("mandate", "gemini_ticket", "integration") else (
-            "deterministic" if kind == "fast_path_gate" else "codex-default"
-        )
+        "gemini"
+        if kind in ("mandate", "gemini_ticket", "integration")
+        else ("deterministic" if kind == "fast_path_gate" else "codex-default")
     )
     lane = _classify_lane(kind, role, str(model))
     status = _node_status(summary)
+    skills_used, phase_used = _infer_aitp_metadata(
+        kind, summary.get("aitp_skills"), summary.get("aitp_phase")
+    )
 
     usage = summary.get("usage") or {}
     tokens = int(usage.get("input_tokens") or 0) + int(usage.get("output_tokens") or 0)
 
-    structured = summary.get("structured_response") if isinstance(summary.get("structured_response"), dict) else None
+    structured = (
+        summary.get("structured_response")
+        if isinstance(summary.get("structured_response"), dict)
+        else None
+    )
     resp_text = str(summary.get("response") or "")
     if len(resp_text) > 1800:
         resp_text = resp_text[:1800] + "\n...[truncated]"
@@ -1366,12 +1770,15 @@ def _compact_node(summary: Dict[str, Any], spill_root: Path) -> Dict[str, Any]:
         "kind": kind,
         "lane": lane,
         "status": status,
+        "aitp_skills": skills_used,
+        "aitp_phase": phase_used,
         "mandate_id": summary.get("mandate_id") or "M-00",
         "mandate_summary": summary.get("mandate_summary") or "",
         "parent_ticket_id": summary.get("parent_ticket_id"),
         "worker_role": role,
         "worker_model": model,
         "sandbox": summary.get("sandbox"),
+        "allowed_paths": summary.get("allowed_paths") or [],
         "cwd": summary.get("cwd") or str(spill_root.parent),
         "thread_id": summary.get("thread_id"),
         "started_at": summary.get("started_at") or summary.get("ts") or "",
@@ -1391,6 +1798,9 @@ def _compact_node(summary: Dict[str, Any], spill_root: Path) -> Dict[str, Any]:
         "recommended_next_action": (structured or {}).get("recommended_next_action") or "",
         "proposed_implication": summary.get("proposed_implication") or "",
         "response_preview": resp_text,
+        "live_action": summary.get("live_action") or "",
+        "recent_actions": summary.get("recent_actions") or [],
+        "event_count": summary.get("event_count") or 0,
         "spill_dir": summary.get("spill_dir") or str(spill_root / nid),
         "response_path": summary.get("response_path") or "",
         "spill_root": str(spill_root),
@@ -1403,7 +1813,6 @@ def _load_nodes_from_root(spill_root: Path) -> Tuple[List[Dict[str, Any]], List[
     nodes_by_id: Dict[str, Dict[str, Any]] = {}
 
     if spill_root.exists():
-        # 1) Read recall.jsonl order first
         recall_path = spill_root / "recall.jsonl"
         ordered_ids: List[str] = []
         recall_fallback: Dict[str, Dict[str, Any]] = {}
@@ -1420,12 +1829,10 @@ def _load_nodes_from_root(spill_root: Path) -> Tuple[List[Dict[str, Any]], List[
                 if isinstance(rid, str) and rid:
                     if rid not in ordered_ids:
                         ordered_ids.append(rid)
-                    # Prefer blind_review record over legacy duplicate ticket record
                     prev = recall_fallback.get(rid)
                     if prev is None or rec.get("kind") != "ticket" or prev.get("kind") == "ticket":
                         recall_fallback[rid] = rec
 
-        # 2) Also discover any run subdirectories with summary.json
         for child in sorted(spill_root.iterdir()):
             if not child.is_dir() or child.name.startswith("."):
                 continue
@@ -1448,30 +1855,37 @@ def _load_nodes_from_root(spill_root: Path) -> Tuple[List[Dict[str, Any]], List[
                 cn["_seq"] = seq_idx
                 nodes_by_id[rid] = cn
 
-    # Overlay any currently active runs as live working nodes
     for act in active_runs:
         aid = str(act.get("id") or "ACTIVE")
+        akind = str(act.get("kind") or "ticket")
+        skills_used, phase_used = _infer_aitp_metadata(
+            akind, act.get("aitp_skills"), act.get("aitp_phase")
+        )
+        live_act = str(act.get("live_action") or act.get("task_preview") or "Running...")
         nodes_by_id[aid] = {
             "id": aid,
-            "kind": act.get("kind", "ticket"),
+            "kind": akind,
             "lane": _classify_lane(
-                str(act.get("kind", "ticket")),
+                akind,
                 str(act.get("worker_role", "")),
                 str(act.get("worker_model", "")),
             ),
             "status": "working",
             "is_active": True,
+            "aitp_skills": skills_used,
+            "aitp_phase": phase_used,
             "mandate_id": act.get("mandate_id") or "M-00",
             "mandate_summary": "",
             "parent_ticket_id": None,
             "worker_role": act.get("worker_role") or "Worker",
-            "worker_model": act.get("worker_model") or "codex",
+            "worker_model": act.get("worker_model") or "codex-default",
             "sandbox": act.get("sandbox"),
+            "allowed_paths": act.get("allowed_paths") or [],
             "cwd": act.get("cwd") or str(spill_root.parent),
-            "thread_id": None,
+            "thread_id": act.get("thread_id"),
             "started_at": act.get("started_at") or utc_now(),
             "finished_at": "",
-            "duration_seconds": 0,
+            "duration_seconds": act.get("elapsed_seconds") or 0.0,
             "tokens": 0,
             "usage": {},
             "changed_files": [],
@@ -1485,11 +1899,15 @@ def _load_nodes_from_root(spill_root: Path) -> Tuple[List[Dict[str, Any]], List[
             "unchecked_items": [],
             "recommended_next_action": "",
             "proposed_implication": "",
-            "response_preview": f"[Running] {act.get('task_preview', '')}",
+            "response_preview": f"[LIVE] {live_act}\nTask: {act.get('task_preview', '')}",
+            "live_action": live_act,
+            "recent_actions": act.get("recent_actions") or [live_act],
+            "event_count": act.get("event_count") or 0,
             "spill_dir": str(spill_root / aid),
             "response_path": "",
             "spill_root": str(spill_root),
             "topic_label": _infer_root_label(spill_root),
+            "_seq": 999999,
         }
 
     def _chain_sort_key(n: Dict[str, Any]) -> Tuple[int, str, int, str]:
@@ -1508,16 +1926,291 @@ def _load_nodes_from_root(spill_root: Path) -> Tuple[List[Dict[str, Any]], List[
     return nodes, active_runs
 
 
+def _inspect_research_backbones(cwds: List[str]) -> List[Dict[str, Any]]:
+    """Inspect active `research.md` files across participating topic directories."""
+    seen: set[str] = set()
+    backbones: List[Dict[str, Any]] = []
+    for raw_cwd in cwds:
+        if not raw_cwd:
+            continue
+        p = Path(raw_cwd)
+        rmd = p / "research.md"
+        if not rmd.exists():
+            continue
+        rp = str(rmd.resolve())
+        if rp in seen:
+            continue
+        seen.add(rp)
+        try:
+            text = rmd.read_text(encoding="utf-8", errors="replace")
+            st = rmd.stat()
+        except OSError:
+            continue
+        lines = text.splitlines()
+        title = next((ln.lstrip("# ").strip() for ln in lines if ln.startswith("# ")), p.name)
+        mandates_found = sorted(set(re.findall(r"\[(M-\d+[A-Za-z0-9_-]*)\]", text)))
+        has_verified = bool(re.search(r"(Verified Result|Chain of Recall|\[V-\d+)", text, re.I))
+        updated_iso = datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+        backbones.append(
+            {
+                "topic": p.name,
+                "cwd": str(p.resolve()),
+                "path": rp,
+                "title": title,
+                "line_count": len(lines),
+                "mandates": mandates_found,
+                "has_verified_chain": has_verified,
+                "updated_at": updated_iso,
+            }
+        )
+    return backbones
+
+
+def _build_aitp_telemetry(
+    all_nodes: List[Dict[str, Any]],
+    all_active: List[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """Compute AITP skill invocation metrics, 5-stage research cycle status, and research.md health."""
+    skills_dir = Path(DEFAULT_SKILLS_DIR)
+    skill_stats: Dict[str, Dict[str, Any]] = {}
+
+    for item in AITP_SKILL_CATALOG:
+        sname = item["name"]
+        installed = (skills_dir / sname / "SKILL.md").exists()
+        skill_stats[sname] = {
+            **item,
+            "installed": installed,
+            "call_count": 0,
+            "active_now": False,
+            "last_step_id": None,
+            "last_ts": "",
+            "recent_steps": [],
+        }
+
+    for n in all_nodes:
+        ts = n.get("finished_at") or n.get("started_at") or ""
+        is_work = n.get("status") == "working"
+        for sk in n.get("aitp_skills") or []:
+            if sk not in skill_stats:
+                skill_stats[sk] = {
+                    "name": sk,
+                    "group": "custom",
+                    "phase": n.get("aitp_phase") or "research",
+                    "label": sk,
+                    "purpose": "Custom workspace skill",
+                    "installed": (skills_dir / sk / "SKILL.md").exists(),
+                    "call_count": 0,
+                    "active_now": False,
+                    "last_step_id": None,
+                    "last_ts": "",
+                    "recent_steps": [],
+                }
+            entry = skill_stats[sk]
+            entry["call_count"] += 1
+            if is_work:
+                entry["active_now"] = True
+            if n["id"] not in entry["recent_steps"]:
+                entry["recent_steps"].append(n["id"])
+                entry["recent_steps"] = entry["recent_steps"][-5:]
+            if ts >= entry["last_ts"]:
+                entry["last_ts"] = ts
+                entry["last_step_id"] = n["id"]
+
+    # 5-stage AITP Research Cycle progress
+    stage_specs = [
+        ("memory", "1. 记忆恢复与 Mandate", "aitp-memory", ("mandate",)),
+        ("research", "2. 推演与异构计算", "aitp-research", ("gemini_ticket", "ticket", "ticket_reply")),
+        ("fast_path", "3. 零 LLM 硬门控", "fast_path_gate", ("fast_path_gate",)),
+        ("verify", "4. 跨模型盲审二读", "aitp-verify", ("blind_review",)),
+        ("writing", "5. 主笔记收敛回写", "aitp-writing", ("integration",)),
+    ]
+    cycle_stages: List[Dict[str, Any]] = []
+    for st_key, st_title, primary_skill, kinds in stage_specs:
+        matching = [n for n in all_nodes if n["kind"] in kinds]
+        working = [n for n in matching if n["status"] == "working"]
+        failed = [n for n in matching if n["status"] in ("fail", "block", "revise", "authority_alert")]
+        latest = matching[-1] if matching else None
+        if working:
+            st_state = "working"
+        elif latest and latest["status"] in ("fail", "block", "revise", "authority_alert"):
+            st_state = "attention"
+        elif matching:
+            st_state = "done"
+        else:
+            st_state = "pending"
+        cycle_stages.append(
+            {
+                "stage": st_key,
+                "title": st_title,
+                "primary_skill": primary_skill,
+                "state": st_state,
+                "count": len(matching),
+                "failed_count": len(failed),
+                "latest_id": latest["id"] if latest else None,
+                "latest_status": latest["status"] if latest else None,
+            }
+        )
+
+    cwds = [n.get("cwd") or "" for n in reversed(all_nodes)]
+    backbones = _inspect_research_backbones(cwds)
+    invoked_skills = sum(1 for s in skill_stats.values() if s["call_count"] > 0)
+    total_invocations = sum(s["call_count"] for s in skill_stats.values())
+
+    return {
+        "skills_dir": str(skills_dir),
+        "installed_count": sum(1 for s in skill_stats.values() if s["installed"]),
+        "invoked_unique_count": invoked_skills,
+        "total_skill_invocations": total_invocations,
+        "cycle_stages": cycle_stages,
+        "skills": list(skill_stats.values()),
+        "backbones": backbones,
+    }
+
+
+def _build_division_summary(
+    all_nodes: List[Dict[str, Any]],
+    all_active: List[Dict[str, Any]],
+) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    """Build detailed 5-lane division-of-labor cards + global handoff/workload summary."""
+    roster: List[Dict[str, Any]] = []
+    gemini_runs = 0
+    codex_runs = 0
+    verify_runs = 0
+    total_tokens = 0
+    total_duration = 0.0
+    violation_count = 0
+
+    for n in all_nodes:
+        total_tokens += int(n.get("tokens") or 0)
+        total_duration += float(n.get("duration_seconds") or 0.0)
+        if n["status"] == "authority_alert":
+            violation_count += 1
+        if n["lane"] in ("router", "gemini_worker"):
+            gemini_runs += 1
+        elif n["lane"] == "codex_worker":
+            codex_runs += 1
+        else:
+            verify_runs += 1
+
+    for ldef in LANE_DEFINITIONS:
+        lkey = ldef["lane"]
+        lnodes = [n for n in all_nodes if n["lane"] == lkey]
+        working = [n for n in lnodes if n["status"] == "working"]
+        latest = working[-1] if working else (lnodes[-1] if lnodes else None)
+
+        lane_tokens = sum(int(n.get("tokens") or 0) for n in lnodes)
+        lane_dur = round(sum(float(n.get("duration_seconds") or 0.0) for n in lnodes), 1)
+        pass_cnt = sum(1 for n in lnodes if n["status"] in ("pass", "pass_with_caveats"))
+        fail_cnt = sum(1 for n in lnodes if n["status"] in ("fail", "block", "revise", "authority_alert"))
+
+        recent_files: List[str] = []
+        for n in reversed(lnodes):
+            for f in (n.get("changed_files") or []) + (n.get("target_files") or []):
+                if f not in recent_files:
+                    recent_files.append(f)
+                if len(recent_files) >= 4:
+                    break
+            if len(recent_files) >= 4:
+                break
+
+        live_desc = ""
+        if working:
+            w = working[-1]
+            live_desc = w.get("live_action") or w.get("response_preview") or "Executing..."
+        elif latest:
+            live_desc = (
+                latest.get("review_summary")
+                or latest.get("mandate_summary")
+                or latest.get("response_preview", "").splitlines()[0]
+                if latest.get("response_preview")
+                else ""
+            )[:140]
+
+        roster.append(
+            {
+                **ldef,
+                "state": "working" if working else ("ready" if lnodes else "idle"),
+                "active_count": len(working),
+                "total_runs": len(lnodes),
+                "pass_count": pass_cnt,
+                "fail_count": fail_cnt,
+                "tokens": lane_tokens,
+                "duration_seconds": lane_dur,
+                "latest_id": latest["id"] if latest else None,
+                "latest_mandate": latest["mandate_id"] if latest else None,
+                "latest_status": latest["status"] if latest else None,
+                "latest_ts": (latest.get("finished_at") or latest.get("started_at")) if latest else None,
+                "live_activity": live_desc,
+                "owned_files": recent_files,
+            }
+        )
+
+    # Determine current baton / handoff state from latest node
+    if all_active:
+        act = all_active[-1]
+        baton_owner = f"🟢 正在运行: {act.get('worker_role', 'Worker')} [{act.get('id')}]"
+        next_handoff = str(act.get("live_action") or "等待当前 Worker 完成输出")
+    elif all_nodes:
+        last = all_nodes[-1]
+        lk = last["kind"]
+        lst = last["status"]
+        if lk == "mandate":
+            baton_owner = f"⏳ Mandate [{last['id']}] 已锚定，等待派发 Worker 工单"
+            next_handoff = "派发 Gemini 理论工单或 Codex 计算工单 (T-xx)"
+        elif lk in ("ticket", "ticket_reply", "gemini_ticket"):
+            if lst == "pass":
+                baton_owner = f"⚡ Worker [{last['id']}] 已产出，等待 Fast Path 硬门控"
+                next_handoff = f"对 [{last['id']}] 运行 fast_path_gate (FP-xx)"
+            else:
+                baton_owner = f"🔴 Worker [{last['id']}] 异常/受阻"
+                next_handoff = "使用 codex_reply 修复或由 Router 调整方案"
+        elif lk == "fast_path_gate":
+            if lst == "pass":
+                baton_owner = f"🔍 Fast Path [{last['id']}] 已通过，等待跨模型盲审"
+                next_handoff = "调用 codex_blind_review (V-xx) 进行零历史独立二读"
+            else:
+                baton_owner = f"↩️ Fast Path [{last['id']}] 未通过，打回自修中"
+                next_handoff = "通过 codex_reply 把失败日志打回原 Worker 自修"
+        elif lk == "blind_review":
+            if lst in ("pass", "pass_with_caveats"):
+                baton_owner = f"👑 盲审 [{last['id']}] ({lst}) 完成，交回 Router 整合"
+                next_handoff = "由 Gemini Router 将结论与回溯链写入 research.md (INT-xx)"
+            else:
+                baton_owner = f"⚠️ 盲审 [{last['id']}] 要求修订 ({lst})"
+                next_handoff = "回到源头修复 blocking/important 问题并重跑 Fast Path"
+        elif lk == "integration":
+            baton_owner = f"✅ 闭环完成: [{last['mandate_id']}] 已由 Router 收敛进 research.md"
+            next_handoff = "可开启下一轮 Mandate 或推进主笔记下一步判别实验"
+        else:
+            baton_owner = f"就绪 · 最近步骤 [{last['id']}]"
+            next_handoff = "等待新指令"
+    else:
+        baton_owner = "待命 · 尚无运行记录"
+        next_handoff = "在对话中发起科研/工程任务即可自动激活全链路追踪"
+
+    denom = max(1, gemini_runs + codex_runs + verify_runs)
+    collab_summary = {
+        "baton_owner": baton_owner,
+        "next_handoff": next_handoff,
+        "gemini_runs": gemini_runs,
+        "codex_compute_runs": codex_runs,
+        "verify_and_gate_runs": verify_runs,
+        "gemini_pct": round(100 * gemini_runs / denom),
+        "codex_pct": round(100 * codex_runs / denom),
+        "verify_pct": max(0, 100 - round(100 * gemini_runs / denom) - round(100 * codex_runs / denom)),
+        "total_tokens": total_tokens,
+        "total_duration_seconds": round(total_duration, 1),
+        "authority_violations_count": violation_count,
+    }
+    return roster, collab_summary
+
+
 def get_board_snapshot(
     *,
     spill_root: Optional[str] = None,
     mandate_id: Optional[str] = None,
     max_nodes: int = 80,
 ) -> Dict[str, Any]:
-    """
-    Build the unified Gemini + Codex Superagent board snapshot.
-    When `spill_root` is None or `"ALL"`, aggregates across all registered topic roots!
-    """
     roots = list_registered_roots(
         include_root=spill_root if (spill_root and spill_root != "ALL") else None
     )
@@ -1545,44 +2238,21 @@ def get_board_snapshot(
         all_nodes = [n for n in all_nodes if n.get("mandate_id") == mandate_id]
         all_active = [a for a in all_active if a.get("mandate_id") == mandate_id]
 
-    all_nodes.sort(
-        key=lambda n: (
-            0 if n.get("kind") == "mandate" else (2 if n.get("kind") == "integration" else 1),
-            n.get("started_at") or n.get("finished_at") or "",
-            n["id"],
+    indexed_nodes = list(enumerate(all_nodes))
+    indexed_nodes.sort(
+        key=lambda pair: (
+            0 if pair[1].get("kind") == "mandate" else (2 if pair[1].get("kind") == "integration" else 1),
+            pair[1].get("started_at") or pair[1].get("finished_at") or "",
+            pair[0],
         )
     )
+    all_nodes = [pair[1] for pair in indexed_nodes]
     if len(all_nodes) > max_nodes:
         all_nodes = all_nodes[-max_nodes:]
 
-    # Build 5-lane unified roster
-    lane_defs = [
-        ("router", "Router / Coordinator", "Gemini"),
-        ("gemini_worker", "Theory & Lit Worker", "Gemini"),
-        ("codex_worker", "Compute & Formal Worker", "Codex (GPT)"),
-        ("fast_path", "Fast Path Gate", "Zero-LLM"),
-        ("blind_reviewer", "Adversarial Blind Review", "Codex (Read-Only)"),
-    ]
-    roster: List[Dict[str, Any]] = []
-    for lane_key, title, engine_label in lane_defs:
-        lane_nodes = [n for n in all_nodes if n["lane"] == lane_key]
-        working = [n for n in lane_nodes if n["status"] == "working"]
-        latest = lane_nodes[-1] if lane_nodes else None
-        roster.append(
-            {
-                "lane": lane_key,
-                "title": title,
-                "engine": engine_label,
-                "state": "working" if working else ("ready" if lane_nodes else "idle"),
-                "active_count": len(working),
-                "total_runs": len(lane_nodes),
-                "latest_id": latest["id"] if latest else None,
-                "latest_status": latest["status"] if latest else None,
-                "latest_ts": (latest.get("finished_at") or latest.get("started_at")) if latest else None,
-            }
-        )
+    roster, collab_summary = _build_division_summary(all_nodes, all_active)
+    aitp_telemetry = _build_aitp_telemetry(all_nodes, all_active)
 
-    # Group into Mandate chains
     mandates_map: Dict[str, Dict[str, Any]] = {}
     for n in all_nodes:
         mid = n["mandate_id"]
@@ -1619,15 +2289,22 @@ def get_board_snapshot(
             m["updated_at"] = ts
 
     mandates = sorted(mandates_map.values(), key=lambda m: m["updated_at"], reverse=True)
-    timeline = list(reversed(all_nodes))[:40]
+    timeline = sorted(
+        all_nodes,
+        key=lambda n: (1 if n.get("status") == "working" else 0, n.get("finished_at") or n.get("started_at") or ""),
+        reverse=True,
+    )[:40]
 
     return {
         "generated_at": utc_now(),
         "selected_root": selected,
         "roots": roots,
         "active_count": len(all_active),
+        "active_runs": all_active,
         "total_nodes": len(all_nodes),
+        "collab_summary": collab_summary,
         "roster": roster,
+        "aitp": aitp_telemetry,
         "mandates": mandates,
         "timeline": timeline,
     }
@@ -1639,7 +2316,6 @@ def read_spilled_artifact(
     filename: str = "response.md",
     max_chars: int = 24000,
 ) -> Dict[str, Any]:
-    """Safe reader for spilled prompt.md / response.md / check logs inside a spill_dir."""
     base = Path(spill_dir).resolve()
     target = (base / filename).resolve()
     if base not in target.parents and target != base:
@@ -1655,8 +2331,6 @@ def read_spilled_artifact(
         "path": str(target),
         "filename": filename,
         "truncated": truncated,
-        "available_files": sorted(
-            p.name for p in base.iterdir() if p.is_file() and p.name != "events.jsonl"
-        ),
+        "available_files": sorted(p.name for p in base.iterdir() if p.is_file()),
         "content": text,
     }
