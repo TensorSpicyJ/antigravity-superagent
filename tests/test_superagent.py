@@ -201,7 +201,8 @@ class TestAntigravitySuperagent(unittest.TestCase):
 
             rows_by_id = {r["id"]: r for r in m["tree_rows"]}
             self.assertTrue(rows_by_id["M-02"]["is_fork"])
-            self.assertEqual(rows_by_id["M-02"]["child_count"], 2)
+            self.assertEqual(rows_by_id["M-02"]["child_count"], 3)  # 2 parallel branches + closing INT-02 merge
+            self.assertEqual(m["tree_rows"][-1]["id"], "INT-02")
             self.assertEqual(rows_by_id["T-CODEX-B-R1"]["parent_id"], "FP-B1")
             self.assertEqual(rows_by_id["T-CODEX-B-R1"]["edge_kind"], "repair")
             self.assertEqual(set(rows_by_id["INT-02"]["merged_from"]), {"T-GEM-A", "FP-B2"})

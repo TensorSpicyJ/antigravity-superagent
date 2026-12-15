@@ -1717,18 +1717,58 @@ def _node_status(node: Dict[str, Any]) -> str:
     return "pass" if node.get("exit_code", 0) == 0 else "fail"
 
 
-def _extract_node_substeps(summary: Dict[str, Any], run_dir: Path) -> List[Dict[str, str]]:
-    """Extract a compact internal micro-tree of execution steps from events.jsonl / checks / skills."""
+def _describe_mcp_tool_call(summary: Dict[str, Any]) -> str:
+    """Reconstruct the exact top-level Superagent / MCP tool invocation for process-tree display."""
     kind = str(summary.get("kind") or "ticket")
-    substeps: List[Dict[str, str]] = []
+    nid = str(
+        summary.get("id")
+        or summary.get("review_id")
+        or summary.get("gate_id")
+        or summary.get("ticket_id")
+        or ""
+    )
+    if kind == "mandate":
+        return f'record_agent_step(kind="mandate", step_id="{nid}")'
+    if kind == "gemini_ticket":
+        return f'invoke_subagent(Gemini Worker) + record_agent_step(step_id="{nid}")'
+    if kind == "integration":
+        return f'record_agent_step(kind="integration", step_id="{nid}") → research.md'
+    if kind == "ticket":
+        sb = summary.get("sandbox") or "read-only"
+        ap = summary.get("allowed_paths") or []
+        ap_str = f", allowed={ap}" if ap else ""
+        return f'codex_dispatch(ticket="{nid}", sandbox="{sb}"{ap_str})'
+    if kind == "ticket_reply":
+        th = str(summary.get("thread_id") or "")[:12]
+        return f'codex_reply(ticket="{nid}", thread="{th}…")'
+    if kind == "fast_path_gate":
+        n_chk = len(summary.get("checks") or [])
+        return f'fast_path_gate(gate="{nid}", checks={n_chk})'
+    if kind == "blind_review":
+        tfs = summary.get("target_files") or []
+        return f'codex_blind_review(review="{nid}", sandbox="read-only", ephemeral=True, files={tfs})'
+    return f'record_agent_step(step_id="{nid}", kind="{kind}")'
+
+
+def _extract_node_substeps(summary: Dict[str, Any], run_dir: Path) -> List[Dict[str, str]]:
+    """Extract explicit MCP tool calls, AITP skill calls, shell/file tool calls, and outputs."""
+    kind = str(summary.get("kind") or "ticket")
+    substeps: List[Dict[str, str]] = [
+        {
+            "icon": "🛠️",
+            "type": "mcp_tool",
+            "title": f"调度工具: {_describe_mcp_tool_call(summary)}",
+            "status": "info",
+        }
+    ]
 
     skills = summary.get("aitp_skills") or []
-    if skills and kind in ("mandate", "gemini_ticket", "integration", "note"):
+    if skills:
         substeps.append(
             {
                 "icon": "🧭",
                 "type": "skill",
-                "title": f"激活 AITP Skills: {', '.join(skills)}",
+                "title": f"AITP 调用: {', '.join(skills)}",
                 "status": "pass",
             }
         )
@@ -1739,7 +1779,7 @@ def _extract_node_substeps(summary: Dict[str, Any], run_dir: Path) -> List[Dict[
         try:
             with events_file.open("r", encoding="utf-8", errors="replace") as ef:
                 for idx, line in enumerate(ef):
-                    if idx > 400 or len(substeps) >= 9:
+                    if idx > 500 or len(substeps) >= 14:
                         break
                     s = line.strip()
                     if not s.startswith("{"):
@@ -1783,6 +1823,16 @@ def _extract_node_substeps(summary: Dict[str, Any], run_dir: Path) -> List[Dict[
                                     "type": "cmd",
                                     "title": f"$ {cmd}" + (f" (exit {rc})" if rc is not None else ""),
                                     "status": "pass" if ok else "fail",
+                                }
+                            )
+                        elif itype == "mcp_tool_call":
+                            tname = str(item.get("tool") or item.get("name") or "mcp_tool")
+                            substeps.append(
+                                {
+                                    "icon": "🔌",
+                                    "type": "mcp_inner",
+                                    "title": f"内部工具调用: {tname}",
+                                    "status": "pass",
                                 }
                             )
                         elif itype in ("file_change", "patch_apply"):
@@ -1857,7 +1907,7 @@ def _extract_node_substeps(summary: Dict[str, Any], run_dir: Path) -> List[Dict[
                 }
             )
 
-    return substeps[:10]
+    return substeps[:14]
 
 
 def _compact_node(summary: Dict[str, Any], spill_root: Path) -> Dict[str, Any]:
@@ -2554,8 +2604,12 @@ def _build_mandate_logic_tree(mandate: Dict[str, Any]) -> Dict[str, Any]:
         merged = list(dict.fromkeys(valid_exp + leaves)) if len(leaves) > 1 else (
             valid_exp or leaves or ([root_id] if root_id in nodes_by_id else [])
         )
-        # Attach under the last merged leaf so DFS renders convergence at the bottom of all branches
-        p = merged[-1] if merged else (root_id if root_id in nodes_by_id else None)
+        # When converging multiple parallel branches, place under root_id as the final closing child
+        # so all parallel branches render cleanly above the final convergence node.
+        if len(merged) > 1 and root_id and root_id in nodes_by_id:
+            p = root_id
+        else:
+            p = merged[-1] if merged else (root_id if root_id in nodes_by_id else None)
         if _creates_cycle(nid, p):
             p = root_id if (root_id and root_id != nid) else None
         merge_parents_of[nid] = merged
@@ -2589,6 +2643,7 @@ def _build_mandate_logic_tree(mandate: Dict[str, Any]) -> Dict[str, Any]:
                 "depth": depth,
                 "guides": list(guides),
                 "is_last": is_last,
+                "children_ids": list(kids),
                 "child_count": len(kids),
                 "is_fork": len(kids) > 1,
                 "edge_kind": edge_kind_of.get(nid, "dispatch"),
@@ -2695,6 +2750,7 @@ def _build_mandate_logic_tree(mandate: Dict[str, Any]) -> Dict[str, Any]:
     max_col = max((dn["col"] for dn in dag_nodes), default=0)
     max_row = max((dn["row"] for dn in dag_nodes), default=0.0)
     return {
+        "root_ids": list(top_roots),
         "tree_rows": tree_rows,
         "dag": {
             "max_col": max_col,
@@ -2791,6 +2847,7 @@ def get_board_snapshot(
 
     for m in mandates_map.values():
         logic = _build_mandate_logic_tree(m)
+        m["root_ids"] = logic["root_ids"]
         m["tree_rows"] = logic["tree_rows"]
         m["dag"] = logic["dag"]
         m["branch_count"] = logic["dag"]["branch_count"]
