@@ -113,6 +113,11 @@ TOOLS: List[Dict[str, Any]] = [
                 "mandate_id": {"type": "string", "default": "M-00"},
                 "mandate_summary": {"type": "string"},
                 "parent_ticket_id": {"type": "string"},
+                "parent_ids": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Optional list of upstream step IDs (e.g. ['V-01', 'V-02'] for a multi-branch integration merge).",
+                },
                 "worker_role": {"type": "string", "default": "Router (Gemini)"},
                 "worker_model": {"type": "string", "default": "gemini"},
                 "status": {
@@ -153,6 +158,7 @@ TOOLS: List[Dict[str, Any]] = [
                 "cwd": {"type": "string", "description": "Absolute working directory path."},
                 "mandate_id": {"type": "string", "default": "M-00", "description": "Mandate ID (e.g. M-01)."},
                 "mandate_summary": {"type": "string", "default": "Ad-hoc bounded task"},
+                "parent_ticket_id": {"type": "string", "description": "Optional upstream step ID for branching logic trees."},
                 "ticket_id": {"type": "string", "description": "Optional explicit Ticket ID (e.g. T-01)."},
                 "worker_role": {"type": "string", "default": "Codex Worker"},
                 "sandbox": {

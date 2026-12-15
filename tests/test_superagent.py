@@ -112,6 +112,104 @@ class TestAntigravitySuperagent(unittest.TestCase):
             self.assertEqual(snap["aitp"]["backbones"][0]["mandates"], ["M-01"])
             self.assertTrue(snap["aitp"]["backbones"][0]["has_verified_chain"])
 
+    def test_fork_repair_and_merge_logic_tree(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            spill = Path(td) / "runs"
+            os.environ["SUPERAGENT_REGISTRY_PATH"] = str(Path(td) / "roots_registry.json")
+            engine.DEFAULT_REGISTRY_PATH = os.environ["SUPERAGENT_REGISTRY_PATH"]
+
+            # Root Mandate M-02
+            engine.record_agent_step(
+                step_id="M-02",
+                kind="mandate",
+                mandate_id="M-02",
+                mandate_summary="Parallel derivation + numerics with repair",
+                summary_text="Anchor M-02",
+                cwd=td,
+                spill_root=str(spill),
+            )
+            # Branch A: Gemini ticket
+            engine.record_agent_step(
+                step_id="T-GEM-A",
+                kind="gemini_ticket",
+                mandate_id="M-02",
+                worker_role="Theory Worker (Gemini)",
+                summary_text="Analytic perturbation series",
+                cwd=td,
+                spill_root=str(spill),
+            )
+            # Branch B: Simulated Codex ticket -> failed Fast Path -> Repair reply -> passing Fast Path
+            engine.record_agent_step(
+                step_id="T-CODEX-B",
+                kind="gemini_ticket",
+                mandate_id="M-02",
+                worker_role="Compute Worker (Codex)",
+                worker_model="codex-default",
+                summary_text="Initial numerical check",
+                cwd=td,
+                spill_root=str(spill),
+            )
+            engine.fast_path_gate(
+                checks=[{"name": "broken_limit", "command": "python3 -c 'import sys; sys.exit(1)'"}],
+                cwd=td,
+                mandate_id="M-02",
+                parent_ticket_id="T-CODEX-B",
+                gate_id="FP-B1",
+                spill_root=str(spill),
+            )
+            # Simulate repair step attached to T-CODEX-B (should auto-chain under failed FP-B1!)
+            t_rep_dir = spill / "T-CODEX-B-R1"
+            t_rep_dir.mkdir(parents=True, exist_ok=True)
+            (t_rep_dir / "summary.json").write_text(
+                json.dumps(
+                    {
+                        "kind": "ticket_reply",
+                        "ticket_id": "T-CODEX-B-R1",
+                        "mandate_id": "M-02",
+                        "parent_ticket_id": "T-CODEX-B",
+                        "worker_role": "Codex Worker (Reply)",
+                        "worker_model": "codex-default",
+                        "exit_code": 0,
+                        "started_at": engine.utc_now(),
+                        "finished_at": engine.utc_now(),
+                        "response": "Fixed sign factor",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            engine.fast_path_gate(
+                checks=[{"name": "fixed_limit", "command": "python3 -c 'assert 1 == 1'"}],
+                cwd=td,
+                mandate_id="M-02",
+                parent_ticket_id="T-CODEX-B-R1",
+                gate_id="FP-B2",
+                spill_root=str(spill),
+            )
+            # Converging Router integration merging both parallel branches
+            engine.record_agent_step(
+                step_id="INT-02",
+                kind="integration",
+                mandate_id="M-02",
+                summary_text="Merged analytic + repaired numerical branches",
+                cwd=td,
+                spill_root=str(spill),
+            )
+
+            snap = engine.get_board_snapshot(spill_root=str(spill))
+            m = snap["mandates"][0]
+            self.assertEqual(m["branch_count"], 2)
+
+            rows_by_id = {r["id"]: r for r in m["tree_rows"]}
+            self.assertTrue(rows_by_id["M-02"]["is_fork"])
+            self.assertEqual(rows_by_id["M-02"]["child_count"], 2)
+            self.assertEqual(rows_by_id["T-CODEX-B-R1"]["parent_id"], "FP-B1")
+            self.assertEqual(rows_by_id["T-CODEX-B-R1"]["edge_kind"], "repair")
+            self.assertEqual(set(rows_by_id["INT-02"]["merged_from"]), {"T-GEM-A", "FP-B2"})
+
+            dag_nodes = {dn["id"]: dn for dn in m["dag"]["nodes"]}
+            self.assertGreater(dag_nodes["INT-02"]["col"], dag_nodes["FP-B2"]["col"])
+            self.assertEqual(dag_nodes["INT-02"]["row"], 0.5)
+
     def test_mcp_app_resources_and_tools_protocol(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             spill = Path(td) / "runs"

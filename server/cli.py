@@ -38,6 +38,7 @@ def main(argv: List[str] | None = None) -> int:
     p_disp.add_argument("--task", required=True)
     p_disp.add_argument("--mandate", default="M-00")
     p_disp.add_argument("--mandate-summary", default="Ad-hoc bounded task")
+    p_disp.add_argument("--parent-ticket", default=None)
     p_disp.add_argument("--ticket", default=None)
     p_disp.add_argument("--role", default="Codex Worker")
     p_disp.add_argument("--sandbox", choices=["read-only", "workspace-write"], default="read-only")
@@ -91,6 +92,7 @@ def main(argv: List[str] | None = None) -> int:
     p_step.add_argument("--mandate", default="M-00")
     p_step.add_argument("--mandate-summary", default=None)
     p_step.add_argument("--parent-ticket", default=None)
+    p_step.add_argument("--parents", nargs="*", default=None)
     p_step.add_argument("--role", default="Router (Gemini)")
     p_step.add_argument("--model", default="gemini")
     p_step.add_argument("--status", choices=["active", "done", "blocked", "needs_human"], default="done")
@@ -119,6 +121,7 @@ def main(argv: List[str] | None = None) -> int:
             cwd=args.cwd,
             mandate_id=args.mandate,
             mandate_summary=args.mandate_summary,
+            parent_ticket_id=args.parent_ticket,
             ticket_id=args.ticket,
             worker_role=args.role,
             sandbox=args.sandbox,
@@ -176,6 +179,7 @@ def main(argv: List[str] | None = None) -> int:
             mandate_id=args.mandate,
             mandate_summary=args.mandate_summary,
             parent_ticket_id=args.parent_ticket,
+            parent_ids=args.parents,
             worker_role=args.role,
             worker_model=args.model,
             status=args.status,

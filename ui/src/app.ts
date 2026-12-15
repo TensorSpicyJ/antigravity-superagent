@@ -23,6 +23,13 @@ interface Finding {
   suggested_fix: string;
 }
 
+interface SubStep {
+  icon: string;
+  type: string;
+  title: string;
+  status: 'pass' | 'fail' | 'info';
+}
+
 interface ActiveRun {
   id: string;
   kind: string;
@@ -53,6 +60,13 @@ interface SuperagentNode {
   mandate_id: string;
   mandate_summary?: string;
   parent_ticket_id?: string | null;
+  parent_ids?: string[];
+  logical_parent_id?: string | null;
+  merged_from_ids?: string[];
+  edge_kind?: string;
+  offset_seconds?: number;
+  wall_time?: string;
+  substeps?: SubStep[];
   worker_role: string;
   worker_model: string;
   sandbox?: string | null;
@@ -85,6 +99,48 @@ interface SuperagentNode {
   response_path: string;
   spill_root: string;
   topic_label: string;
+}
+
+interface TreeRowMeta {
+  id: string;
+  depth: number;
+  guides: boolean[];
+  is_last: boolean;
+  child_count: number;
+  is_fork: boolean;
+  edge_kind: string;
+  parent_id?: string | null;
+  merged_from: string[];
+  offset_seconds: number;
+  wall_time: string;
+}
+
+interface DagNodeCoord {
+  id: string;
+  kind: string;
+  lane: string;
+  status: string;
+  worker_role: string;
+  col: number;
+  row: number;
+  offset_seconds: number;
+  duration_seconds: number;
+  wall_time: string;
+}
+
+interface DagEdge {
+  from: string;
+  to: string;
+  kind: string;
+  is_active?: boolean;
+}
+
+interface MandateDag {
+  max_col: number;
+  max_row: number;
+  branch_count: number;
+  nodes: DagNodeCoord[];
+  edges: DagEdge[];
 }
 
 interface RosterLane {
@@ -177,6 +233,9 @@ interface MandateGroup {
   cwd: string;
   summary: string;
   nodes: SuperagentNode[];
+  tree_rows?: TreeRowMeta[];
+  dag?: MandateDag;
+  branch_count?: number;
   total_duration_seconds: number;
   total_tokens: number;
   has_authority_alert: boolean;
@@ -198,13 +257,16 @@ interface BoardSnapshot {
   timeline: SuperagentNode[];
 }
 
-type TabKey = 'cockpit' | 'division' | 'aitp' | 'board';
+type TabKey = 'cockpit' | 'flow' | 'division' | 'aitp';
 
 const state: {
   snapshot: BoardSnapshot | null;
   lastSyncedEpochMs: number;
   selectedRoot: string;
   activeTab: TabKey;
+  flowMode: 'tree' | 'chrono';
+  showSvgDag: boolean;
+  expandedSubsteps: Record<string, boolean>;
   laneFilter: string | null;
   skillFilter: string | null;
   selectedNodeKey: string | null;
@@ -220,6 +282,9 @@ const state: {
   lastSyncedEpochMs: 0,
   selectedRoot: 'ALL',
   activeTab: 'cockpit',
+  flowMode: 'tree',
+  showSvgDag: true,
+  expandedSubsteps: {},
   laneFilter: null,
   skillFilter: null,
   selectedNodeKey: null,
@@ -232,7 +297,7 @@ const state: {
   toastText: null,
 };
 
-const app = new App({ name: '反重力 Superagent', version: '0.3.0' }, {});
+const app = new App({ name: '反重力 Superagent', version: '0.4.0' }, {});
 
 function showToast(msg: string) {
   state.toastText = msg;
@@ -245,7 +310,7 @@ function showToast(msg: string) {
   }, 2600);
 }
 
-function nodeKey(n: SuperagentNode): string {
+function nodeKey(n: { spill_root: string; id: string }): string {
   return `${n.spill_root}::${n.id}`;
 }
 
@@ -421,21 +486,59 @@ function escapeHtml(s: string): string {
 function kindShortLabel(kind: string): string {
   switch (kind) {
     case 'mandate':
-      return 'Mandate';
+      return 'Mandate 授权';
     case 'gemini_ticket':
-      return 'Gemini';
+      return 'Gemini 推演';
     case 'ticket':
-      return 'Codex';
+      return 'Codex 计算';
     case 'ticket_reply':
-      return '自修';
+      return 'Codex 自修';
     case 'fast_path_gate':
-      return 'FastPath';
+      return '零LLM门控';
     case 'blind_review':
-      return '盲审';
+      return '只读盲审';
     case 'integration':
-      return '回写';
+      return '主笔记回写';
     default:
       return kind;
+  }
+}
+
+function edgeActionLabel(edgeKind: string): string {
+  switch (edgeKind) {
+    case 'root':
+      return '⚓ 授权锚点';
+    case 'dispatch':
+      return '🚀 派发工单';
+    case 'gate':
+      return '⚡ 确定性门控';
+    case 'repair':
+      return '↩ 失败打回自修';
+    case 'review':
+      return '🔍 跨模型盲审';
+    case 'merge':
+      return '⑃ 收敛回写';
+    default:
+      return '▸ 推进';
+  }
+}
+
+function statusHexColor(status: string): string {
+  switch (status) {
+    case 'pass':
+    case 'done':
+      return '#34d399';
+    case 'working':
+      return '#ffc799';
+    case 'pass_with_caveats':
+    case 'revise':
+      return '#fbbf24';
+    case 'fail':
+    case 'block':
+    case 'authority_alert':
+      return '#f87171';
+    default:
+      return '#a7a7b3';
   }
 }
 
@@ -451,6 +554,14 @@ function formatTokens(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M tok`;
   if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k tok`;
   return `${n} tok`;
+}
+
+function formatOffset(sec?: number): string {
+  const v = Number(sec || 0);
+  if (v < 60) return `+${v.toFixed(1)}s`;
+  const m = Math.floor(v / 60);
+  const rem = (v % 60).toFixed(0).padStart(2, '0');
+  return `+${m}m${rem}s`;
 }
 
 function computeLiveElapsed(startedIso: string, fallbackSec: number): string {
@@ -475,9 +586,10 @@ function renderLiveStatusBanner(snap: BoardSnapshot): string {
 
       ${activeRuns
         .map((act) => {
-          const lines = (act.recent_actions && act.recent_actions.length > 0
-            ? act.recent_actions
-            : [act.live_action || 'Running...']
+          const lines = (
+            act.recent_actions && act.recent_actions.length > 0
+              ? act.recent_actions
+              : [act.live_action || 'Running...']
           ).slice(-4);
           return `
             <div class="active-worker-card">
@@ -507,6 +619,312 @@ function renderLiveStatusBanner(snap: BoardSnapshot): string {
           `;
         })
         .join('')}
+    </section>
+  `;
+}
+
+/**
+ * Render an interactive SVG Fork-Join Topology & Timeline Flow Diagram for a Mandate.
+ */
+function renderMandateSvgDag(m: MandateGroup, selectedNode: SuperagentNode | null): string {
+  const dag = m.dag;
+  if (!dag || !dag.nodes || dag.nodes.length === 0) return '';
+
+  const nodeW = 144;
+  const nodeH = 50;
+  const colStep = 182;
+  const rowStep = 68;
+  const padX = 14;
+  const padY = 14;
+
+  const width = padX * 2 + dag.max_col * colStep + nodeW;
+  const height = padY * 2 + Math.ceil(dag.max_row) * rowStep + nodeH;
+
+  const coordMap = new Map<string, { x: number; y: number; dn: DagNodeCoord }>();
+  for (const dn of dag.nodes) {
+    const x = padX + dn.col * colStep;
+    const y = padY + dn.row * rowStep;
+    coordMap.set(dn.id, { x, y, dn });
+  }
+
+  const edgesSvg = dag.edges
+    .map((e) => {
+      const src = coordMap.get(e.from);
+      const dst = coordMap.get(e.to);
+      if (!src || !dst) return '';
+      const x1 = src.x + nodeW;
+      const y1 = src.y + nodeH / 2;
+      const x2 = dst.x;
+      const y2 = dst.y + nodeH / 2;
+      const dx = Math.max(26, (x2 - x1) * 0.5);
+      const pathD = `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
+      const cls = [
+        'dag-edge',
+        e.kind === 'repair' ? 'edge-repair' : '',
+        e.kind === 'merge' ? 'edge-merge' : '',
+        e.is_active ? 'edge-active' : '',
+      ]
+        .filter(Boolean)
+        .join(' ');
+      const arrowColor =
+        e.kind === 'repair' ? '#fbbf24' : e.kind === 'merge' ? '#7dd3fc' : 'rgba(167,167,179,0.65)';
+      const midX = (x1 + x2) / 2;
+      const midY = (y1 + y2) / 2 - 5;
+      return `
+        <path class="${cls}" d="${pathD}" />
+        <polygon points="${x2},${y2} ${x2 - 6},${y2 - 3.5} ${x2 - 6},${y2 + 3.5}" fill="${arrowColor}" />
+        ${
+          e.kind === 'repair'
+            ? `<text x="${midX}" y="${midY}" fill="#fbbf24" font-size="9.5" text-anchor="middle" font-family="monospace">自修</text>`
+            : e.kind === 'merge' && Math.abs(y1 - y2) > 4
+              ? `<text x="${midX}" y="${midY}" fill="#7dd3fc" font-size="9.5" text-anchor="middle" font-family="monospace">汇聚</text>`
+              : ''
+        }
+      `;
+    })
+    .join('');
+
+  const nodesSvg = dag.nodes
+    .map((dn) => {
+      const pos = coordMap.get(dn.id)!;
+      const nKey = `${m.spill_root}::${dn.id}`;
+      const isSel = selectedNode && nodeKey(selectedNode) === nKey;
+      const isWork = dn.status === 'working';
+      const dotColor = statusHexColor(dn.status);
+      const shortId = dn.id.length > 13 ? `${dn.id.slice(0, 12)}…` : dn.id;
+      const durTxt = dn.duration_seconds ? `${dn.duration_seconds}s` : '';
+      const subTxt = `${kindShortLabel(dn.kind)}${durTxt ? ` · ${durTxt}` : ''}`;
+
+      return `
+        <g class="dag-node-group ${isSel ? 'selected' : ''} ${isWork ? 'working' : ''}" data-node-key="${escapeHtml(nKey)}" transform="translate(${pos.x}, ${pos.y})">
+          <rect class="dag-node-rect" width="${nodeW}" height="${nodeH}" rx="8" ry="8" />
+          <circle cx="12" cy="17" r="4" fill="${dotColor}" />
+          <text x="22" y="21" fill="#f4f4f6" font-size="11.5" font-weight="700" font-family="ui-monospace, monospace">${escapeHtml(shortId)}</text>
+          <text x="${nodeW - 8}" y="20" fill="#ffc799" font-size="9.5" text-anchor="end" font-family="ui-monospace, monospace">${escapeHtml(formatOffset(dn.offset_seconds))}</text>
+          <text x="12" y="38" fill="#a7a7b3" font-size="10.2">${escapeHtml(subTxt)}</text>
+        </g>
+      `;
+    })
+    .join('');
+
+  return `
+    <div class="dag-scroll">
+      <svg class="dag-svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">
+        ${edgesSvg}
+        ${nodesSvg}
+      </svg>
+    </div>
+  `;
+}
+
+/**
+ * Render the Time-Aligned Indented Tree Flow (with expandable micro-step subtrees).
+ */
+function renderMandateTreeRows(m: MandateGroup, selectedNode: SuperagentNode | null): string {
+  const nodesById = new Map<string, SuperagentNode>(m.nodes.map((n) => [n.id, n]));
+  const rows: TreeRowMeta[] =
+    m.tree_rows && m.tree_rows.length > 0
+      ? m.tree_rows
+      : m.nodes.map((n, idx) => ({
+          id: n.id,
+          depth: idx === 0 ? 0 : 1,
+          guides: [],
+          is_last: idx === m.nodes.length - 1,
+          child_count: 0,
+          is_fork: false,
+          edge_kind: n.edge_kind || 'dispatch',
+          parent_id: n.logical_parent_id,
+          merged_from: n.merged_from_ids || [],
+          offset_seconds: n.offset_seconds || 0,
+          wall_time: n.wall_time || '—',
+        }));
+
+  const maxDur = Math.max(1, ...m.nodes.map((n) => Number(n.duration_seconds || 0)));
+
+  return `
+    <div class="tree-flow">
+      ${rows
+        .map((row) => {
+          const n = nodesById.get(row.id);
+          if (!n || !matchesFilters(n)) return '';
+
+          const nKey = nodeKey(n);
+          const isSel = Boolean(selectedNode && nodeKey(selectedNode) === nKey);
+          const substeps = n.substeps || [];
+          // Default-expand substeps on the currently selected node unless explicitly collapsed
+          const isSubOpen =
+            nKey in state.expandedSubsteps ? state.expandedSubsteps[nKey] : isSel && substeps.length > 0;
+
+          // Build ASCII/Unicode tree trunk prefix
+          let guidePrefix = '';
+          if (row.depth > 0) {
+            for (const hasMore of row.guides) {
+              guidePrefix += hasMore ? '│  ' : '   ';
+            }
+            guidePrefix += row.is_last ? '└─ ' : '├─ ';
+          }
+
+          const durPct = Math.min(100, Math.round((Number(n.duration_seconds || 0) / maxDur) * 100));
+          const snippet =
+            n.live_action ||
+            n.review_summary ||
+            n.mandate_summary ||
+            (n.response_preview ? n.response_preview.split('\n')[0] : '') ||
+            '';
+
+          return `
+            <div class="tree-row">
+              <div class="time-gutter">
+                <span class="time-wall">${escapeHtml(row.wall_time || '—')}</span>
+                <span class="time-offset">${escapeHtml(formatOffset(row.offset_seconds))}</span>
+                ${
+                  n.duration_seconds > 0
+                    ? `<div class="dur-track" title="耗时 ${n.duration_seconds}s"><div class="dur-fill" style="width:${Math.max(8, durPct)}%"></div></div>`
+                    : ''
+                }
+              </div>
+
+              <div class="tree-branch-cell">
+                ${row.depth > 0 ? `<span class="tree-guides">${escapeHtml(guidePrefix)}</span>` : ''}
+                <div class="tree-node-card ${isSel ? 'selected' : ''}" data-node-key="${escapeHtml(nKey)}">
+                  <div class="tree-node-head">
+                    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                      <span class="status-dot st-${escapeHtml(n.status)}"></span>
+                      <span class="mandate-badge">${escapeHtml(n.id)}</span>
+                      <span class="edge-tag ek-${escapeHtml(row.edge_kind)}">${escapeHtml(edgeActionLabel(row.edge_kind))}</span>
+                      <strong>${escapeHtml(n.worker_role)}</strong>
+                      <span class="badge badge-${escapeHtml(n.status)}">${escapeHtml(n.status.replace(/_/g, ' '))}</span>
+                      ${
+                        row.is_fork
+                          ? `<span class="topic-pill" style="color:var(--accent)">⑂ 并行分叉 ×${row.child_count}</span>`
+                          : ''
+                      }
+                      ${
+                        row.merged_from && row.merged_from.length > 1
+                          ? `<span class="topic-pill" style="color:var(--gemini)">⑃ 汇聚自 ${escapeHtml(row.merged_from.join(', '))}</span>`
+                          : ''
+                      }
+                      ${(n.aitp_skills || [])
+                        .slice(0, 3)
+                        .map((sk) => `<span class="aitp-tag">${escapeHtml(sk)}</span>`)
+                        .join('')}
+                    </div>
+
+                    <div style="display:flex;align-items:center;gap:6px">
+                      <span class="mandate-stats">${n.duration_seconds ? `${n.duration_seconds}s` : ''}${n.tokens ? ` · ${formatTokens(n.tokens)}` : ''}</span>
+                      ${
+                        substeps.length > 0
+                          ? `<button class="substeps-toggle" data-toggle-substeps="${escapeHtml(nKey)}">${isSubOpen ? '▴ 收起子树' : `▾ 子步骤 (${substeps.length})`}</button>`
+                          : ''
+                      }
+                    </div>
+                  </div>
+
+                  ${snippet ? `<div class="tree-node-desc">${escapeHtml(snippet)}</div>` : ''}
+
+                  ${
+                    isSubOpen && substeps.length > 0
+                      ? `<div class="substeps-tree">
+                          ${substeps
+                            .map(
+                              (st, sIdx) => `
+                            <div class="substep-leaf st-${escapeHtml(st.status)}">
+                              <span class="substep-branch-char">${sIdx === substeps.length - 1 ? '└─' : '├─'}</span>
+                              <span>${escapeHtml(st.icon)}</span>
+                              <span title="${escapeHtml(st.title)}">${escapeHtml(st.title)}</span>
+                            </div>
+                          `,
+                            )
+                            .join('')}
+                        </div>`
+                      : ''
+                  }
+                </div>
+              </div>
+            </div>
+          `;
+        })
+        .join('')}
+    </div>
+  `;
+}
+
+function renderLogicTimelineSection(
+  visibleMandates: MandateGroup[],
+  visibleTimeline: SuperagentNode[],
+  selectedNode: SuperagentNode | null,
+): string {
+  return `
+    <section class="panel-box">
+      <div class="panel-head">
+        <div class="panel-title">
+          <span>🌳 时空逻辑流程树 (Time × Logic Flow Tree)</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+          <button class="${state.flowMode === 'tree' ? 'primary' : ''}" data-flow-mode="tree">🌳 逻辑树 + 时间线</button>
+          <button class="${state.flowMode === 'chrono' ? 'primary' : ''}" data-flow-mode="chrono">⏱ 纯时间序列表</button>
+          ${
+            state.flowMode === 'tree'
+              ? `<button data-toggle-dag="1">${state.showSvgDag ? '隐藏拓扑图' : '显示拓扑图'}</button>`
+              : ''
+          }
+        </div>
+      </div>
+
+      ${
+        state.flowMode === 'tree'
+          ? `<div class="mandates-list">
+              ${
+                visibleMandates.length === 0
+                  ? `<div class="empty-state">当前筛选条件下暂无流程树记录。</div>`
+                  : visibleMandates
+                      .map(
+                        (m) => `
+                      <article class="mandate-card">
+                        <div class="mandate-head">
+                          <div class="mandate-title-row">
+                            <span class="mandate-badge">${escapeHtml(m.mandate_id)}</span>
+                            <span class="topic-pill">${escapeHtml(m.topic_label)}</span>
+                            <span class="topic-pill">${m.branch_count && m.branch_count > 1 ? `⑂ ${m.branch_count} 条并行分支` : '单主干闭环'}</span>
+                            ${m.latest_verdict ? `<span class="badge badge-${escapeHtml(m.latest_verdict)}">盲审: ${escapeHtml(m.latest_verdict)}</span>` : ''}
+                            ${m.has_authority_alert ? `<span class="badge badge-authority_alert">越权告警</span>` : ''}
+                          </div>
+                          <span class="mandate-stats">总耗时 ${m.total_duration_seconds}s · ${formatTokens(m.total_tokens)}</span>
+                        </div>
+                        ${m.summary ? `<div style="font-size:12px;color:var(--text-secondary)">${escapeHtml(m.summary)}</div>` : ''}
+                        ${state.showSvgDag ? renderMandateSvgDag(m, selectedNode) : ''}
+                        ${renderMandateTreeRows(m, selectedNode)}
+                      </article>
+                    `,
+                      )
+                      .join('')
+              }
+            </div>`
+          : `<div class="board-feed">
+              ${
+                visibleTimeline.length === 0
+                  ? `<div class="empty-state">暂无事件流。</div>`
+                  : visibleTimeline
+                      .map(
+                        (n) => `
+                      <div class="feed-item" data-node-key="${escapeHtml(nodeKey(n))}">
+                        <div class="feed-top">
+                          <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap">
+                            <span class="mandate-badge">${escapeHtml(n.id)}</span>
+                            <strong>${escapeHtml(n.worker_role)}</strong>
+                            <span class="badge badge-${escapeHtml(n.status)}">${escapeHtml(n.status)}</span>
+                            ${(n.aitp_skills || []).map((sk) => `<span class="aitp-tag">${escapeHtml(sk)}</span>`).join('')}
+                          </div>
+                          <span class="mandate-stats">${escapeHtml((n.finished_at || n.started_at || '').replace('T', ' ').replace('Z', ''))}</span>
+                        </div>
+                        <div class="feed-snippet">${escapeHtml(n.live_action || n.review_summary || n.response_preview || '')}</div>
+                      </div>
+                    `,
+                      )
+                      .join('')
+              }
+            </div>`
+      }
     </section>
   `;
 }
@@ -612,7 +1030,7 @@ function renderAitpSection(snap: BoardSnapshot): string {
       </div>
 
       <div>
-        <div class="section-label">AITP 核心与本地扩展 Skill 调用矩阵（点击可按 Skill 过滤步骤）</div>
+        <div class="section-label">AITP 核心与本地扩展 Skill 调用矩阵（点击可按 Skill 过滤流程树）</div>
         <div class="skills-grid">
           ${aitp.skills
             .map(
@@ -661,56 +1079,6 @@ function renderAitpSection(snap: BoardSnapshot): string {
   `;
 }
 
-function renderChainsSection(visibleMandates: MandateGroup[], selectedNode: SuperagentNode | null): string {
-  return `
-    <section class="panel-box">
-      <div class="panel-head">
-        <div class="panel-title">🔗 Chain of Recall 因果回溯链（点击任意节点下钻查看产物/盲审/日志）</div>
-        <div class="panel-sub">${visibleMandates.length} 个 Mandate</div>
-      </div>
-      <div class="mandates-list">
-        ${
-          visibleMandates.length === 0
-            ? `<div class="empty-state">当前筛选条件下暂无记录。</div>`
-            : visibleMandates
-                .map(
-                  (m) => `
-                <article class="mandate-card">
-                  <div class="mandate-head">
-                    <div class="mandate-title-row">
-                      <span class="mandate-badge">${escapeHtml(m.mandate_id)}</span>
-                      <span class="topic-pill">${escapeHtml(m.topic_label)}</span>
-                      ${m.latest_verdict ? `<span class="badge badge-${escapeHtml(m.latest_verdict)}">盲审: ${escapeHtml(m.latest_verdict)}</span>` : ''}
-                      ${m.has_authority_alert ? `<span class="badge badge-authority_alert">越权告警</span>` : ''}
-                    </div>
-                    <span class="mandate-stats">${m.total_duration_seconds}s · ${formatTokens(m.total_tokens)}</span>
-                  </div>
-                  ${m.summary ? `<div style="font-size:12px;color:var(--text-secondary)">${escapeHtml(m.summary)}</div>` : ''}
-                  <div class="chain-track">
-                    ${m.nodes
-                      .filter(matchesFilters)
-                      .map(
-                        (n, idx) => `
-                        ${idx > 0 ? `<span class="chain-arrow">──▶</span>` : ''}
-                        <div class="node-chip ${selectedNode && nodeKey(selectedNode) === nodeKey(n) ? 'selected' : ''}" data-node-key="${escapeHtml(nodeKey(n))}">
-                          <span class="status-dot st-${escapeHtml(n.status)}"></span>
-                          <span class="node-id">${escapeHtml(n.id)}</span>
-                          <span class="node-kind">${escapeHtml(kindShortLabel(n.kind))}</span>
-                        </div>
-                      `,
-                      )
-                      .join('')}
-                  </div>
-                </article>
-              `,
-                )
-                .join('')
-        }
-      </div>
-    </section>
-  `;
-}
-
 function renderInspector(node: SuperagentNode): string {
   const files = [...new Set([...(node.changed_files || []), ...(node.target_files || [])])];
   const authBad =
@@ -743,8 +1111,8 @@ function renderInspector(node: SuperagentNode): string {
       </div>
 
       <div class="meta-grid">
-        <div class="meta-item">Mandate: <strong>${escapeHtml(node.mandate_id)}</strong></div>
-        <div class="meta-item">AITP 阶段: <strong>${escapeHtml(node.aitp_phase || 'research')}</strong></div>
+        <div class="meta-item">Mandate / 上游: <strong>${escapeHtml(node.mandate_id)} ${node.logical_parent_id ? `← ${escapeHtml(node.logical_parent_id)}` : '(Root)'}</strong></div>
+        <div class="meta-item">时间坐标: <strong>${escapeHtml(node.wall_time || '—')} (${escapeHtml(formatOffset(node.offset_seconds))})</strong></div>
         <div class="meta-item">模型引擎: <strong>${escapeHtml(node.worker_model)}</strong></div>
         <div class="meta-item">沙箱权限: <strong>${escapeHtml(node.sandbox || 'Router/Deterministic')}</strong></div>
         <div class="meta-item">耗时 / Token: <strong>${node.duration_seconds ? `${node.duration_seconds}s` : '0s'} · ${formatTokens(node.tokens)}</strong></div>
@@ -898,7 +1266,7 @@ function render() {
             <span class="heartbeat-pill">连接实时遥测中…</span>
           </div>
         </div>
-        <div class="empty-state">正在加载实时工作状态、异构多 Agent 分工矩阵与 AITP 调用监控…</div>
+        <div class="empty-state">正在加载时空逻辑流程树、异构多 Agent 分工矩阵与 AITP 调用监控…</div>
       </div>
     `;
     return;
@@ -938,9 +1306,9 @@ function render() {
       <nav class="tabs-bar">
         <div class="tab-group">
           <button class="tab-btn ${state.activeTab === 'cockpit' ? 'active' : ''}" data-tab="cockpit">总览指挥舱</button>
+          <button class="tab-btn ${state.activeTab === 'flow' ? 'active' : ''}" data-tab="flow">🌳 逻辑流程树 (${snap.total_nodes})</button>
           <button class="tab-btn ${state.activeTab === 'division' ? 'active' : ''}" data-tab="division">分工矩阵 (5)</button>
           <button class="tab-btn ${state.activeTab === 'aitp' ? 'active' : ''}" data-tab="aitp">AITP 监控 (${snap.aitp?.invoked_unique_count || 0}/${snap.aitp?.installed_count || 11})</button>
-          <button class="tab-btn ${state.activeTab === 'board' ? 'active' : ''}" data-tab="board">实时事件流 (${visibleTimeline.length})</button>
         </div>
         ${
           state.laneFilter || state.skillFilter
@@ -949,38 +1317,9 @@ function render() {
         }
       </nav>
 
+      ${state.activeTab === 'cockpit' || state.activeTab === 'flow' ? renderLogicTimelineSection(visibleMandates, visibleTimeline, selectedNode) : ''}
       ${state.activeTab === 'cockpit' || state.activeTab === 'division' ? renderDivisionSection(snap) : ''}
       ${state.activeTab === 'cockpit' || state.activeTab === 'aitp' ? renderAitpSection(snap) : ''}
-      ${state.activeTab === 'cockpit' ? renderChainsSection(visibleMandates, selectedNode) : ''}
-
-      ${
-        state.activeTab === 'board'
-          ? `<div class="board-feed">
-              ${
-                visibleTimeline.length === 0
-                  ? `<div class="empty-state">暂无事件流。</div>`
-                  : visibleTimeline
-                      .map(
-                        (n) => `
-                      <div class="feed-item" data-node-key="${escapeHtml(nodeKey(n))}">
-                        <div class="feed-top">
-                          <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap">
-                            <span class="mandate-badge">${escapeHtml(n.id)}</span>
-                            <strong>${escapeHtml(n.worker_role)}</strong>
-                            <span class="badge badge-${escapeHtml(n.status)}">${escapeHtml(n.status)}</span>
-                            ${(n.aitp_skills || []).map((sk) => `<span class="aitp-tag">${escapeHtml(sk)}</span>`).join('')}
-                          </div>
-                          <span class="mandate-stats">${escapeHtml((n.finished_at || n.started_at || '').replace('T', ' ').replace('Z', ''))}</span>
-                        </div>
-                        <div class="feed-snippet">${escapeHtml(n.live_action || n.review_summary || n.response_preview || '')}</div>
-                      </div>
-                    `,
-                      )
-                      .join('')
-              }
-            </div>`
-          : ''
-      }
 
       ${selectedNode ? renderInspector(selectedNode) : ''}
       ${state.toastText ? `<div class="toast">${escapeHtml(state.toastText)}</div>` : ''}
@@ -1003,6 +1342,34 @@ function render() {
     state.laneFilter = null;
     state.skillFilter = null;
     render();
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-flow-mode]').forEach((el) => {
+    el.addEventListener('click', () => {
+      state.flowMode = (el.dataset.flowMode as 'tree' | 'chrono') || 'tree';
+      render();
+    });
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-toggle-dag]').forEach((el) => {
+    el.addEventListener('click', () => {
+      state.showSvgDag = !state.showSvgDag;
+      render();
+    });
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-toggle-substeps]').forEach((el) => {
+    el.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      const k = el.dataset.toggleSubsteps || '';
+      if (!k) return;
+      const cur =
+        k in state.expandedSubsteps
+          ? state.expandedSubsteps[k]
+          : Boolean(selectedNode && nodeKey(selectedNode) === k);
+      state.expandedSubsteps[k] = !cur;
+      render();
+    });
   });
 
   document.querySelectorAll<HTMLElement>('[data-lane]').forEach((el) => {
@@ -1094,7 +1461,6 @@ async function boot() {
     render();
   }
 
-  // Adaptive live polling: 1.5s when active workers are running, 2.5s when idle
   const loop = async () => {
     if (document.visibilityState === 'visible') {
       await refreshBoard();
@@ -1104,7 +1470,6 @@ async function boot() {
   };
   window.setTimeout(() => void loop(), 1800);
 
-  // Smooth 500ms local timer tick for active worker stopwatches & sync counter without re-rendering DOM
   window.setInterval(() => {
     if (!state.snapshot || document.visibilityState !== 'visible') return;
     const hb = document.getElementById('heartbeat-label');

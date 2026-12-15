@@ -905,6 +905,7 @@ def record_agent_step(
     mandate_id: str = "M-00",
     mandate_summary: Optional[str] = None,
     parent_ticket_id: Optional[str] = None,
+    parent_ids: Optional[List[str]] = None,
     worker_role: str = "Router (Gemini)",
     worker_model: str = "gemini",
     status: str = "done",
@@ -967,7 +968,8 @@ def record_agent_step(
         "ticket_id": sid,
         "mandate_id": mandate_id,
         "mandate_summary": mandate_summary or (summary_text[:180] if kind == "mandate" else ""),
-        "parent_ticket_id": parent_ticket_id,
+        "parent_ticket_id": parent_ticket_id or ((parent_ids or [None])[0]),
+        "parent_ids": list(parent_ids or ([parent_ticket_id] if parent_ticket_id else [])),
         "worker_role": worker_role,
         "worker_model": worker_model,
         "status": status,
@@ -997,7 +999,8 @@ def record_agent_step(
                 "kind": kind,
                 "mandate_id": mandate_id,
                 "mandate_summary": record_summary["mandate_summary"],
-                "parent_ticket_id": parent_ticket_id,
+                "parent_ticket_id": record_summary["parent_ticket_id"],
+                "parent_ids": record_summary["parent_ids"],
                 "worker_role": worker_role,
                 "worker_model": worker_model,
                 "status": status,
@@ -1019,6 +1022,7 @@ def codex_dispatch(
     cwd: str,
     mandate_id: str = "M-00",
     mandate_summary: str = "Ad-hoc bounded task",
+    parent_ticket_id: Optional[str] = None,
     ticket_id: Optional[str] = None,
     worker_role: str = "Codex Worker",
     sandbox: str = "read-only",
@@ -1180,6 +1184,7 @@ def codex_dispatch(
         "ticket_id": tid,
         "mandate_id": mandate_id,
         "mandate_summary": mandate_summary,
+        "parent_ticket_id": parent_ticket_id,
         "worker_role": worker_role,
         "worker_model": model or "codex-default",
         "sandbox": sandbox,
@@ -1217,6 +1222,7 @@ def codex_dispatch(
                 "kind": "ticket",
                 "mandate_id": mandate_id,
                 "mandate_summary": mandate_summary,
+                "parent_ticket_id": parent_ticket_id,
                 "thread_id": parsed["thread_id"],
                 "worker_role": worker_role,
                 "worker_model": summary["worker_model"],
@@ -1711,6 +1717,149 @@ def _node_status(node: Dict[str, Any]) -> str:
     return "pass" if node.get("exit_code", 0) == 0 else "fail"
 
 
+def _extract_node_substeps(summary: Dict[str, Any], run_dir: Path) -> List[Dict[str, str]]:
+    """Extract a compact internal micro-tree of execution steps from events.jsonl / checks / skills."""
+    kind = str(summary.get("kind") or "ticket")
+    substeps: List[Dict[str, str]] = []
+
+    skills = summary.get("aitp_skills") or []
+    if skills and kind in ("mandate", "gemini_ticket", "integration", "note"):
+        substeps.append(
+            {
+                "icon": "🧭",
+                "type": "skill",
+                "title": f"激活 AITP Skills: {', '.join(skills)}",
+                "status": "pass",
+            }
+        )
+
+    # Parse Codex JSONL events when available
+    events_file = run_dir / "events.jsonl"
+    if events_file.exists() and kind in ("ticket", "ticket_reply", "blind_review"):
+        try:
+            with events_file.open("r", encoding="utf-8", errors="replace") as ef:
+                for idx, line in enumerate(ef):
+                    if idx > 400 or len(substeps) >= 9:
+                        break
+                    s = line.strip()
+                    if not s.startswith("{"):
+                        continue
+                    try:
+                        ev = json.loads(s)
+                    except json.JSONDecodeError:
+                        continue
+                    ev_type = str(ev.get("type") or "")
+                    if ev_type == "thread.started":
+                        tid = str(ev.get("thread_id") or ev.get("threadId") or "")
+                        substeps.append(
+                            {
+                                "icon": "🚀",
+                                "type": "init",
+                                "title": f"启动隔离会话 ({tid[:12]}…)" if tid else "启动隔离会话",
+                                "status": "info",
+                            }
+                        )
+                    elif ev_type == "item.completed":
+                        item = ev.get("item") or {}
+                        itype = str(item.get("type") or "")
+                        if itype == "reasoning":
+                            lines_txt = str(item.get("text") or "").strip().splitlines()
+                            first = lines_txt[0][:95] if lines_txt else "模型内部推演"
+                            substeps.append(
+                                {
+                                    "icon": "🧠",
+                                    "type": "reason",
+                                    "title": f"推演: {first}",
+                                    "status": "info",
+                                }
+                            )
+                        elif itype in ("command_execution", "local_shell_call"):
+                            cmd = " ".join(str(item.get("command") or "").split())[:95]
+                            rc = item.get("exit_code")
+                            ok = rc in (0, None)
+                            substeps.append(
+                                {
+                                    "icon": "💻",
+                                    "type": "cmd",
+                                    "title": f"$ {cmd}" + (f" (exit {rc})" if rc is not None else ""),
+                                    "status": "pass" if ok else "fail",
+                                }
+                            )
+                        elif itype in ("file_change", "patch_apply"):
+                            changes = item.get("changes") or []
+                            paths = [
+                                str(c.get("path") or "")
+                                for c in changes[:3]
+                                if isinstance(c, dict) and c.get("path")
+                            ]
+                            label = ", ".join(paths) if paths else "工作区文件更新"
+                            substeps.append(
+                                {
+                                    "icon": "📝",
+                                    "type": "edit",
+                                    "title": f"写入产物: {label}",
+                                    "status": "pass",
+                                }
+                            )
+        except OSError:
+            pass
+
+    # Fast Path checks as micro-leaves
+    if kind == "fast_path_gate":
+        for c in summary.get("checks") or []:
+            ok = bool(c.get("passed"))
+            substeps.append(
+                {
+                    "icon": "⚡",
+                    "type": "check",
+                    "title": f"[{'PASS' if ok else 'FAIL'}] {c.get('name')}: $ {str(c.get('command') or '')[:80]} ({c.get('duration_seconds', 0)}s)",
+                    "status": "pass" if ok else "fail",
+                }
+            )
+
+    # Blind review structured verdict leaf
+    if kind == "blind_review":
+        sr = summary.get("structured_response") if isinstance(summary.get("structured_response"), dict) else {}
+        verdict = sr.get("verdict") or summary.get("verdict")
+        if verdict:
+            checked_n = len(sr.get("checked_items") or [])
+            find_n = len(sr.get("findings") or [])
+            substeps.append(
+                {
+                    "icon": "🔍",
+                    "type": "verdict",
+                    "title": f"盲审裁决: {verdict} ({checked_n} 条独立核验路径, {find_n} 项问题)",
+                    "status": "pass" if verdict in ("pass", "pass_with_caveats") else "fail",
+                }
+            )
+
+    # Changed / linked artifacts leaf for non-Codex or summary
+    files = list(summary.get("changed_files") or [])
+    if files and not any(st["type"] == "edit" for st in substeps):
+        substeps.append(
+            {
+                "icon": "📄",
+                "type": "artifact",
+                "title": f"关联产物: {', '.join(files[:4])}",
+                "status": "pass",
+            }
+        )
+
+    # Live active actions when still running
+    if summary.get("is_active") or summary.get("status") == "active":
+        for act_line in (summary.get("recent_actions") or [])[-5:]:
+            substeps.append(
+                {
+                    "icon": "⏳",
+                    "type": "live",
+                    "title": str(act_line),
+                    "status": "info",
+                }
+            )
+
+    return substeps[:10]
+
+
 def _compact_node(summary: Dict[str, Any], spill_root: Path) -> Dict[str, Any]:
     nid = (
         summary.get("id")
@@ -1765,6 +1914,12 @@ def _compact_node(summary: Dict[str, Any], spill_root: Path) -> Dict[str, Any]:
         )
 
     auth = summary.get("authority_violations") or {"forbidden_hits": [], "out_of_scope_hits": []}
+    run_dir_path = Path(summary.get("spill_dir") or str(spill_root / nid))
+    substeps = _extract_node_substeps(summary, run_dir_path)
+    raw_parents = list(summary.get("parent_ids") or [])
+    if summary.get("parent_ticket_id") and summary["parent_ticket_id"] not in raw_parents:
+        raw_parents.insert(0, summary["parent_ticket_id"])
+
     return {
         "id": nid,
         "kind": kind,
@@ -1775,6 +1930,8 @@ def _compact_node(summary: Dict[str, Any], spill_root: Path) -> Dict[str, Any]:
         "mandate_id": summary.get("mandate_id") or "M-00",
         "mandate_summary": summary.get("mandate_summary") or "",
         "parent_ticket_id": summary.get("parent_ticket_id"),
+        "parent_ids": raw_parents,
+        "substeps": substeps,
         "worker_role": role,
         "worker_model": model,
         "sandbox": summary.get("sandbox"),
@@ -1876,7 +2033,12 @@ def _load_nodes_from_root(spill_root: Path) -> Tuple[List[Dict[str, Any]], List[
             "aitp_phase": phase_used,
             "mandate_id": act.get("mandate_id") or "M-00",
             "mandate_summary": "",
-            "parent_ticket_id": None,
+            "parent_ticket_id": act.get("parent_ticket_id"),
+            "parent_ids": [act["parent_ticket_id"]] if act.get("parent_ticket_id") else [],
+            "substeps": _extract_node_substeps(
+                {"is_active": True, "recent_actions": act.get("recent_actions") or [live_act]},
+                spill_root / aid,
+            ),
             "worker_role": act.get("worker_role") or "Worker",
             "worker_model": act.get("worker_model") or "codex-default",
             "sandbox": act.get("sandbox"),
@@ -2205,6 +2367,345 @@ def _build_division_summary(
     return roster, collab_summary
 
 
+def _format_wall_clock(iso_ts: str) -> str:
+    if not iso_ts:
+        return "—"
+    m = re.search(r"T(\d{2}:\d{2}:\d{2})", iso_ts)
+    return m.group(1) if m else iso_ts[-8:]
+
+
+def _build_mandate_logic_tree(mandate: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Construct a causal logic & timeline tree + 2D Fork-Join DAG layout for a Mandate.
+
+    Handles:
+      - Parallel worker fan-out (1 Mandate -> N sibling Tickets)
+      - Sequential verification gates (Ticket -> Fast Path -> Blind Review)
+      - Self-repair loops (Failed Fast Path -> Codex Reply -> Retry Fast Path)
+      - Multi-branch Router convergence (N verified leaf branches -> ⑃ Integration)
+    """
+    nodes: List[Dict[str, Any]] = mandate.get("nodes") or []
+    if not nodes:
+        return {"tree_rows": [], "dag": {"max_col": 0, "max_row": 0, "nodes": [], "edges": []}}
+
+    # 1) Compute timeline base epoch (using earliest non-backfilled timestamp)
+    exec_epochs = [
+        ep
+        for n in nodes
+        if n.get("kind") not in ("mandate", "integration")
+        for ep in (_parse_iso_epoch(n.get("started_at") or n.get("finished_at") or ""),)
+        if ep is not None
+    ]
+    all_epochs = [
+        ep
+        for n in nodes
+        for ep in (_parse_iso_epoch(n.get("started_at") or n.get("finished_at") or ""),)
+        if ep is not None
+    ]
+    t_base = min(exec_epochs) if exec_epochs else (min(all_epochs) if all_epochs else time.time())
+
+    nodes_by_id: Dict[str, Dict[str, Any]] = {n["id"]: n for n in nodes}
+    root_id: Optional[str] = next((n["id"] for n in nodes if n.get("kind") == "mandate"), None)
+
+    seen_ids: List[str] = []
+    children_map: Dict[Optional[str], List[str]] = {None: []}
+    parent_of: Dict[str, Optional[str]] = {}
+    merge_parents_of: Dict[str, List[str]] = {}
+    edge_kind_of: Dict[str, str] = {}
+
+    latest_gate_for_ticket: Dict[str, str] = {}
+    latest_node_for_thread: Dict[str, str] = {}
+
+    def _add_child(pid: Optional[str], cid: str) -> None:
+        children_map.setdefault(pid, [])
+        if cid not in children_map[pid]:
+            children_map[pid].append(cid)
+        children_map.setdefault(cid, [])
+
+    def _creates_cycle(child_id: str, candidate_parent: Optional[str]) -> bool:
+        cur = candidate_parent
+        visited: set[str] = {child_id}
+        while cur:
+            if cur in visited:
+                return True
+            visited.add(cur)
+            cur = parent_of.get(cur)
+        return False
+
+    # First pass: non-integration nodes so all work/gate/review branches build their full chains first
+    non_int_nodes = [n for n in nodes if str(n.get("kind")) != "integration"]
+    int_nodes = [n for n in nodes if str(n.get("kind")) == "integration"]
+
+    for n in non_int_nodes:
+        nid = n["id"]
+        kind = str(n.get("kind") or "ticket")
+        exp_parent = n.get("parent_ticket_id")
+        if exp_parent not in nodes_by_id or exp_parent == nid:
+            exp_parent = None
+
+        p: Optional[str] = None
+        ek = "dispatch"
+
+        if kind == "mandate":
+            if nid == root_id:
+                p = None
+                ek = "root"
+            else:
+                p = root_id if root_id in seen_ids else None
+                ek = "dispatch"
+
+        elif kind in ("ticket", "gemini_ticket"):
+            p = exp_parent if exp_parent else (root_id if root_id in nodes_by_id else None)
+            ek = "dispatch"
+
+        elif kind == "fast_path_gate":
+            if exp_parent:
+                p = exp_parent
+            else:
+                p = next(
+                    (
+                        sid
+                        for sid in reversed(seen_ids)
+                        if nodes_by_id[sid].get("kind") in ("ticket_reply", "ticket", "gemini_ticket")
+                    ),
+                    root_id if root_id in nodes_by_id else None,
+                )
+            ek = "gate"
+            if p:
+                latest_gate_for_ticket[p] = nid
+                p_thread = nodes_by_id[p].get("thread_id")
+                if p_thread:
+                    latest_node_for_thread[str(p_thread)] = nid
+
+        elif kind == "ticket_reply":
+            th = str(n.get("thread_id") or "")
+            if exp_parent:
+                p = latest_gate_for_ticket.get(exp_parent, exp_parent)
+            elif th and th in latest_node_for_thread and latest_node_for_thread[th] in nodes_by_id:
+                p = latest_node_for_thread[th]
+            else:
+                p = next(
+                    (
+                        sid
+                        for sid in reversed(seen_ids)
+                        if nodes_by_id[sid].get("kind") == "fast_path_gate"
+                        and nodes_by_id[sid].get("status") == "fail"
+                    ),
+                    next(
+                        (
+                            sid
+                            for sid in reversed(seen_ids)
+                            if nodes_by_id[sid].get("kind") in ("ticket", "ticket_reply")
+                        ),
+                        root_id if root_id in nodes_by_id else None,
+                    ),
+                )
+            ek = "repair"
+
+        elif kind == "blind_review":
+            if exp_parent:
+                p = latest_gate_for_ticket.get(exp_parent, exp_parent)
+            else:
+                p = next(
+                    (
+                        sid
+                        for sid in reversed(seen_ids)
+                        if nodes_by_id[sid].get("kind") == "fast_path_gate"
+                        and nodes_by_id[sid].get("status") == "pass"
+                    ),
+                    next(
+                        (
+                            sid
+                            for sid in reversed(seen_ids)
+                            if nodes_by_id[sid].get("kind") in ("ticket", "ticket_reply", "gemini_ticket")
+                        ),
+                        root_id if root_id in nodes_by_id else None,
+                    ),
+                )
+            ek = "review"
+
+        else:
+            p = exp_parent or (seen_ids[-1] if seen_ids else None)
+            ek = "note"
+
+        if _creates_cycle(nid, p):
+            p = root_id if (root_id and root_id != nid) else None
+
+        parent_of[nid] = p
+        edge_kind_of[nid] = ek
+        _add_child(p, nid)
+        seen_ids.append(nid)
+
+        th_now = n.get("thread_id")
+        if th_now:
+            latest_node_for_thread[str(th_now)] = nid
+
+    # Second pass: integration merge nodes attach after all work/verify leaf branches are complete
+    for n in int_nodes:
+        nid = n["id"]
+        valid_exp = [pid for pid in (n.get("parent_ids") or []) if pid in nodes_by_id and pid != nid]
+        leaves = [
+            sid
+            for sid in seen_ids
+            if sid != root_id
+            and nodes_by_id[sid].get("kind") != "integration"
+            and len(children_map.get(sid, [])) == 0
+        ]
+        merged = list(dict.fromkeys(valid_exp + leaves)) if len(leaves) > 1 else (
+            valid_exp or leaves or ([root_id] if root_id in nodes_by_id else [])
+        )
+        # Attach under the last merged leaf so DFS renders convergence at the bottom of all branches
+        p = merged[-1] if merged else (root_id if root_id in nodes_by_id else None)
+        if _creates_cycle(nid, p):
+            p = root_id if (root_id and root_id != nid) else None
+        merge_parents_of[nid] = merged
+        parent_of[nid] = p
+        edge_kind_of[nid] = "merge"
+        _add_child(p, nid)
+        seen_ids.append(nid)
+
+    # Compute timeline offsets on nodes
+    for n in nodes:
+        ep = _parse_iso_epoch(n.get("started_at") or n.get("finished_at") or "")
+        if n.get("kind") == "mandate" and exec_epochs and ep and ep > min(exec_epochs):
+            offset_s = 0.0
+        else:
+            offset_s = round(max(0.0, (ep - t_base)), 1) if ep is not None else 0.0
+        n["offset_seconds"] = offset_s
+        n["wall_time"] = _format_wall_clock(n.get("started_at") or n.get("finished_at") or "")
+        n["logical_parent_id"] = parent_of.get(n["id"])
+        n["merged_from_ids"] = merge_parents_of.get(n["id"], [])
+        n["edge_kind"] = edge_kind_of.get(n["id"], "dispatch")
+
+    # 2) DFS Pre-order traversal for structured tree rows
+    tree_rows: List[Dict[str, Any]] = []
+
+    def _dfs_rows(nid: str, depth: int, guides: List[bool], is_last: bool) -> None:
+        n = nodes_by_id[nid]
+        kids = children_map.get(nid, [])
+        tree_rows.append(
+            {
+                "id": nid,
+                "depth": depth,
+                "guides": list(guides),
+                "is_last": is_last,
+                "child_count": len(kids),
+                "is_fork": len(kids) > 1,
+                "edge_kind": edge_kind_of.get(nid, "dispatch"),
+                "parent_id": parent_of.get(nid),
+                "merged_from": merge_parents_of.get(nid, []),
+                "offset_seconds": n["offset_seconds"],
+                "wall_time": n["wall_time"],
+            }
+        )
+        for idx, cid in enumerate(kids):
+            last_child = idx == (len(kids) - 1)
+            next_guides = guides + ([] if depth == 0 else [not is_last])
+            _dfs_rows(cid, depth + 1, next_guides, last_child)
+
+    top_roots = children_map.get(None, [])
+    for r_idx, rid in enumerate(top_roots):
+        _dfs_rows(rid, 0, [], r_idx == (len(top_roots) - 1))
+
+    # 3) 2D Fork-Join DAG coordinates (col = logical depth, row = parallel branch swimlane)
+    col_of: Dict[str, int] = {}
+    row_of: Dict[str, float] = {}
+    next_leaf_row = 0
+
+    def _assign_cols(nid: str, c: int) -> None:
+        col_of[nid] = max(col_of.get(nid, 0), c)
+        for cid in children_map.get(nid, []):
+            _assign_cols(cid, c + 1)
+
+    for rid in top_roots:
+        _assign_cols(rid, 0)
+
+    # Push multi-parent merge nodes to the right of ALL their merged upstream branches
+    for nid, mparents in merge_parents_of.items():
+        if len(mparents) > 1:
+            max_p_col = max((col_of.get(mp, 0) for mp in mparents), default=0)
+            col_of[nid] = max(col_of.get(nid, 0), max_p_col + 1)
+
+    def _assign_rows(nid: str) -> float:
+        nonlocal next_leaf_row
+        # Exclude multi-branch integration nodes when allocating parallel worker swimlanes
+        work_kids = [
+            cid
+            for cid in children_map.get(nid, [])
+            if not (nodes_by_id[cid].get("kind") == "integration" and len(merge_parents_of.get(cid, [])) > 1)
+        ]
+        if not work_kids:
+            r = float(next_leaf_row)
+            next_leaf_row += 1
+            row_of[nid] = r
+            return r
+        child_rows = [_assign_rows(cid) for cid in work_kids]
+        r = round((child_rows[0] + child_rows[-1]) / 2.0, 2)
+        row_of[nid] = r
+        return r
+
+    for rid in top_roots:
+        _assign_rows(rid)
+
+    # Place multi-parent integration nodes at the vertical center of all branches they merge
+    for nid, mparents in merge_parents_of.items():
+        if nid not in row_of or len(mparents) > 1:
+            valid_rows = [row_of[mp] for mp in mparents if mp in row_of]
+            row_of[nid] = round(sum(valid_rows) / len(valid_rows), 2) if valid_rows else 0.0
+
+    dag_nodes = []
+    dag_edges = []
+    for n in nodes:
+        nid = n["id"]
+        dag_nodes.append(
+            {
+                "id": nid,
+                "kind": n["kind"],
+                "lane": n["lane"],
+                "status": n["status"],
+                "worker_role": n["worker_role"],
+                "col": col_of.get(nid, 0),
+                "row": row_of.get(nid, 0.0),
+                "offset_seconds": n["offset_seconds"],
+                "duration_seconds": n.get("duration_seconds") or 0,
+                "wall_time": n["wall_time"],
+            }
+        )
+        mparents = merge_parents_of.get(nid, [])
+        if len(mparents) > 1:
+            for mp in mparents:
+                dag_edges.append(
+                    {
+                        "from": mp,
+                        "to": nid,
+                        "kind": "merge",
+                        "is_active": n.get("status") == "working",
+                    }
+                )
+        elif parent_of.get(nid):
+            dag_edges.append(
+                {
+                    "from": parent_of[nid],
+                    "to": nid,
+                    "kind": edge_kind_of.get(nid, "dispatch"),
+                    "is_active": n.get("status") == "working",
+                }
+            )
+
+    max_col = max((dn["col"] for dn in dag_nodes), default=0)
+    max_row = max((dn["row"] for dn in dag_nodes), default=0.0)
+    return {
+        "tree_rows": tree_rows,
+        "dag": {
+            "max_col": max_col,
+            "max_row": max_row,
+            "branch_count": max(1, next_leaf_row),
+            "nodes": dag_nodes,
+            "edges": dag_edges,
+        },
+    }
+
+
 def get_board_snapshot(
     *,
     spill_root: Optional[str] = None,
@@ -2287,6 +2788,12 @@ def get_board_snapshot(
         ts = n.get("finished_at") or n.get("started_at") or ""
         if ts >= m["updated_at"]:
             m["updated_at"] = ts
+
+    for m in mandates_map.values():
+        logic = _build_mandate_logic_tree(m)
+        m["tree_rows"] = logic["tree_rows"]
+        m["dag"] = logic["dag"]
+        m["branch_count"] = logic["dag"]["branch_count"]
 
     mandates = sorted(mandates_map.values(), key=lambda m: m["updated_at"], reverse=True)
     timeline = sorted(
