@@ -1,7 +1,7 @@
 {
   "name": "antigravity-superagent",
   "displayName": "反重力 Superagent",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Unified Gemini × Codex multi-agent orchestration and DSH-Superagent × AITP research dashboard with Fast Path gates, zero-history blind reviews, and Chain-of-Recall visualization.",
   "author": "TensorSpicyJ",
   "repository": "https://github.com/TensorSpicyJ/antigravity-superagent",
