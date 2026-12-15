@@ -211,6 +211,15 @@ class TestAntigravitySuperagent(unittest.TestCase):
             self.assertGreater(dag_nodes["INT-02"]["col"], dag_nodes["FP-B2"]["col"])
             self.assertEqual(dag_nodes["INT-02"]["row"], 0.5)
 
+            # Verify v0.7.0 1-line goals, side tool mini-blocks, subloop closure notes, and loop summary
+            nodes_by_id = {n["id"]: n for n in m["nodes"]}
+            self.assertTrue(nodes_by_id["M-02"]["goal_line"])
+            self.assertGreaterEqual(len(nodes_by_id["FP-B2"]["side_tools"]), 2)
+            self.assertIn("小闭环", nodes_by_id["T-CODEX-B-R1"]["subloop_note"])
+            self.assertIn("小闭环", nodes_by_id["FP-B2"]["subloop_note"])
+            self.assertTrue(m["loop_summary"]["is_closed"])
+            self.assertIn("M-02", m["loop_summary"]["title"])
+
     def test_mcp_app_resources_and_tools_protocol(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             spill = Path(td) / "runs"

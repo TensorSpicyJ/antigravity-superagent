@@ -46,14 +46,14 @@ html, body {
   gap: 8px;
 }
 
-/* Compact 1-line Header */
+/* Compact Header */
 .topbar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  padding: 4px 6px 8px;
+  padding: 2px 4px 7px;
   border-bottom: 1px solid var(--border-primary);
 }
 
@@ -116,11 +116,85 @@ select:hover, button:hover {
 button.active-toggle {
   background: var(--accent-dim);
   color: var(--accent);
-  border-color: rgba(147, 197, 253, 0.4);
+  border-color: rgba(147, 197, 253, 0.45);
   font-weight: 600;
 }
 
-/* Ultra-slim Legend + AITP Filter Pill Strip (1 compact row, minimal text) */
+/* Navigation Tabs (Homepage = Live Process Tree, preserving previous detail tabs) */
+.tabs-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 3px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-primary);
+  border-radius: 8px;
+}
+
+.tab-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.tab-btn {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  padding: 4px 10px;
+  border-radius: 6px;
+}
+
+.tab-btn:hover {
+  color: var(--text-primary);
+  background: rgba(255, 255, 255, 0.04);
+  border-color: transparent;
+}
+
+.tab-btn.active {
+  background: var(--bg-tertiary);
+  color: var(--accent);
+  border-color: rgba(147, 197, 253, 0.35);
+  font-weight: 700;
+}
+
+/* Live Active Worker Banner (Calm steady sky-blue, zero blinking/pulsing) */
+.live-banner {
+  background: rgba(56, 189, 248, 0.08);
+  border: 1px solid rgba(56, 189, 248, 0.32);
+  border-radius: 8px;
+  padding: 7px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.live-banner-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+}
+
+.live-stream-tail {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--text-secondary);
+  background: rgba(0, 0, 0, 0.25);
+  border-radius: 5px;
+  padding: 4px 7px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Slim Filter Legend on Homepage */
 .legend-strip {
   display: flex;
   flex-wrap: wrap;
@@ -183,8 +257,8 @@ button.active-toggle {
 .dot-err { background: var(--err); }
 
 /* =========================================================================
-   UNIFIED BIG VERTICAL TIME-TREE GRAPH CANVAS
-   (Y-axis = Time downward, X-axis = Parallel Branches)
+   HOMEPAGE: UNIFIED BIG VERTICAL TIME-TREE PROCESS CANVAS
+   (Y-axis = Time downward, X-axis = Parallel Branches + Side Tool Mini-Blocks)
    ========================================================================= */
 
 .graph-viewport {
@@ -197,7 +271,7 @@ button.active-toggle {
   border: 1px solid var(--border-primary);
   border-radius: 11px;
   position: relative;
-  min-height: 460px;
+  min-height: 480px;
 }
 
 .graph-stage {
@@ -211,24 +285,24 @@ button.active-toggle {
   pointer-events: none;
 }
 
-/* Vertical SVG Wires */
+/* Vertical Causal SVG Wires */
 .wire-path {
   fill: none;
-  stroke: rgba(161, 161, 176, 0.38);
+  stroke: rgba(161, 161, 176, 0.4);
   stroke-width: 1.8;
 }
 
 .wire-path.wire-fork {
-  stroke: rgba(56, 189, 248, 0.48);
+  stroke: rgba(56, 189, 248, 0.5);
 }
 
 .wire-path.wire-merge {
-  stroke: rgba(52, 211, 153, 0.52);
+  stroke: rgba(52, 211, 153, 0.56);
   stroke-width: 1.9;
 }
 
 .wire-path.wire-repair {
-  stroke: rgba(234, 179, 8, 0.65);
+  stroke: rgba(234, 179, 8, 0.72);
   stroke-dasharray: 5 3;
 }
 
@@ -237,16 +311,22 @@ button.active-toggle {
   stroke-width: 2.2;
 }
 
-/* Time Axis Rail on Left */
+.side-wire {
+  stroke: rgba(147, 197, 253, 0.26);
+  stroke-width: 1.15;
+  fill: none;
+}
+
+/* Left Vertical Time Rail */
 .time-rail-line {
-  stroke: rgba(255, 255, 255, 0.09);
+  stroke: rgba(255, 255, 255, 0.1);
   stroke-width: 1;
 }
 
 .time-tick-label {
   position: absolute;
-  left: 6px;
-  width: 52px;
+  left: 5px;
+  width: 50px;
   text-align: right;
   font-family: var(--mono);
   font-size: 9.5px;
@@ -262,73 +342,65 @@ button.active-toggle {
   font-weight: 600;
 }
 
-/* Task Divider Header Band on the Canvas */
+/* Task Header Band */
 .task-band {
   position: absolute;
   left: 10px;
   right: 10px;
-  height: 24px;
+  height: 25px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 9px;
+  padding: 0 10px;
   border-radius: 6px;
   background: rgba(255, 255, 255, 0.035);
-  border: 1px dashed rgba(255, 255, 255, 0.09);
+  border: 1px dashed rgba(255, 255, 255, 0.1);
   font-family: var(--mono);
   font-size: 10.5px;
   color: var(--text-secondary);
 }
 
-/* Minimal-Text Interactive Node Block */
+/* Main Process Node Block (1-line goal + concise outcome footer) */
 .graph-block {
   position: absolute;
   border-radius: 9px;
   background: var(--bg-tertiary);
-  border: 1.4px solid rgba(255, 255, 255, 0.14);
+  border: 1.4px solid rgba(255, 255, 255, 0.15);
   padding: 6px 8px;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
+  gap: 3px;
   cursor: pointer;
   user-select: none;
-  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.28);
+  box-shadow: 0 3px 11px rgba(0, 0, 0, 0.3);
   transition: transform 0.1s ease, border-color 0.12s ease, box-shadow 0.12s ease;
 }
 
 .graph-block:hover {
   transform: translateY(-1px);
   border-color: var(--accent);
-  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.42);
-  z-index: 5;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.44);
+  z-index: 6;
 }
 
 .graph-block.selected {
   border-color: var(--accent);
-  box-shadow: 0 0 0 2px var(--accent-dim), 0 6px 16px rgba(0, 0, 0, 0.45);
-  z-index: 6;
+  box-shadow: 0 0 0 2px var(--accent-dim), 0 6px 18px rgba(0, 0, 0, 0.46);
+  z-index: 7;
 }
 
-.graph-block.dimmed {
-  opacity: 0.25;
+.graph-block.dimmed,
+.side-tool-block.dimmed,
+.subloop-pill.dimmed {
+  opacity: 0.24;
 }
 
-/* Role-tinted left accent bar */
-.graph-block.lane-router {
-  border-left: 3.5px solid var(--gemini);
-}
-.graph-block.lane-gemini_worker {
-  border-left: 3.5px solid #60a5fa;
-}
-.graph-block.lane-codex_worker {
-  border-left: 3.5px solid var(--codex);
-}
-.graph-block.lane-fast_path {
-  border-left: 3.5px solid var(--ok);
-}
-.graph-block.lane-blind_reviewer {
-  border-left: 3.5px solid #f472b6;
-}
+.graph-block.lane-router { border-left: 3.5px solid var(--gemini); }
+.graph-block.lane-gemini_worker { border-left: 3.5px solid #60a5fa; }
+.graph-block.lane-codex_worker { border-left: 3.5px solid var(--codex); }
+.graph-block.lane-fast_path { border-left: 3.5px solid var(--ok); }
+.graph-block.lane-blind_reviewer { border-left: 3.5px solid #f472b6; }
 
 .graph-block.st-fail,
 .graph-block.st-block,
@@ -338,7 +410,7 @@ button.active-toggle {
 
 .graph-block.st-revise,
 .graph-block.st-pass_with_caveats {
-  border-color: rgba(234, 179, 8, 0.52);
+  border-color: rgba(234, 179, 8, 0.54);
 }
 
 .graph-block.st-working {
@@ -353,14 +425,44 @@ button.active-toggle {
   gap: 4px;
 }
 
+.blk-head-left {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
 .blk-id {
   font-family: var(--mono);
   font-weight: 700;
-  font-size: 11px;
+  font-size: 10.8px;
   color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.blk-role-tag {
+  font-size: 9.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  background: rgba(255, 255, 255, 0.055);
+  padding: 0.5px 4.5px;
+  border-radius: 4px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.blk-head-right {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.blk-dur {
+  font-family: var(--mono);
+  font-size: 9.2px;
+  color: var(--text-tertiary);
 }
 
 .blk-status-dot {
@@ -374,99 +476,206 @@ button.active-toggle {
 .bsd-pass_with_caveats, .bsd-revise { background: var(--warn); }
 .bsd-fail, .bsd-block, .bsd-authority_alert { background: var(--err); }
 
-.blk-row2 {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 4px;
-  font-size: 10.5px;
+/* 1-Sentence Work Content / Goal inside each Block */
+.blk-goal {
+  font-size: 10.8px;
+  line-height: 1.3;
+  color: var(--text-primary);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
 }
 
-.blk-role-short {
-  font-weight: 600;
+/* Concise Outcome / Deliverable 1-liner inside Block footer */
+.blk-outcome {
+  font-size: 9.6px;
+  line-height: 1.25;
+  padding: 2px 5px;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.26);
   color: var(--text-secondary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.blk-dur {
-  font-family: var(--mono);
-  font-size: 9.5px;
-  color: var(--text-tertiary);
-  flex-shrink: 0;
+.blk-outcome.out-pass {
+  color: #86efac;
+  background: rgba(52, 211, 153, 0.1);
 }
 
-.blk-row3 {
-  display: flex;
-  align-items: center;
-  gap: 3px;
-  overflow: hidden;
+.blk-outcome.out-warn {
+  color: #fde047;
+  background: rgba(234, 179, 8, 0.12);
 }
 
-.micro-tag {
-  font-family: var(--mono);
-  font-size: 9px;
-  padding: 0.5px 4px;
-  border-radius: 3px;
-  background: rgba(0, 0, 0, 0.28);
-  color: var(--text-secondary);
-  white-space: nowrap;
+.blk-outcome.out-fail {
+  color: #fca5a5;
+  background: rgba(248, 113, 113, 0.13);
 }
 
-.micro-tag.mt-skill {
+.blk-outcome.out-work {
   color: var(--gemini);
   background: var(--gemini-bg);
 }
 
-.micro-tag.mt-tool {
-  color: var(--codex);
-  background: var(--codex-bg);
-}
+/* =========================================================================
+   SIDE-MOUNTED MINI TOOL BLOCKS (Directly beside each Main Block, hover for detail)
+   ========================================================================= */
 
-.micro-tag.mt-warn {
-  color: var(--warn);
-  background: var(--warn-bg);
-}
-
-/* Optional Tool Satellite Sub-Blocks when '显示工具块' is toggled ON */
-.tool-subblock {
+.side-tool-block {
   position: absolute;
-  border-radius: 6px;
-  background: rgba(22, 22, 28, 0.94);
-  border: 1px solid rgba(255, 255, 255, 0.09);
-  padding: 2px 6px;
+  border-radius: 5px;
+  background: rgba(22, 22, 29, 0.96);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  border-left: 2.5px solid rgba(147, 197, 253, 0.55);
+  padding: 0 5px;
   font-family: var(--mono);
-  font-size: 9.5px;
+  font-size: 9.3px;
   color: var(--text-secondary);
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 3.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  cursor: pointer;
+  user-select: none;
+  transition: border-color 0.1s ease, color 0.1s ease, transform 0.1s ease;
+}
+
+.side-tool-block:hover {
+  border-color: var(--accent);
+  color: var(--text-primary);
+  background: var(--bg-tertiary);
+  transform: translateX(1px);
+  z-index: 8;
+}
+
+.side-tool-block.sk-skill { border-left-color: var(--gemini); }
+.side-tool-block.sk-cmd { border-left-color: var(--codex); }
+.side-tool-block.sk-check { border-left-color: var(--ok); }
+.side-tool-block.sk-file { border-left-color: #60a5fa; }
+.side-tool-block.sk-verdict { border-left-color: #f472b6; }
+.side-tool-block.sk-fail,
+.side-tool-block.sk-warn { border-left-color: var(--warn); }
+
+.side-tool-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Sub-Loop Closure Callout Pill (e.g. Blind-Review Revision Loop / Fast-Path Self-Repair Closed) */
+.subloop-pill {
+  position: absolute;
+  border-radius: 6px;
+  background: rgba(52, 211, 153, 0.1);
+  border: 1px solid rgba(52, 211, 153, 0.36);
+  padding: 2px 8px;
+  font-size: 10px;
+  font-weight: 600;
+  color: #6ee7b7;
+  display: flex;
+  align-items: center;
+  gap: 5px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
   cursor: pointer;
 }
 
-.tool-subblock:hover {
-  border-color: var(--accent);
+.subloop-pill:hover {
+  border-color: var(--ok);
+  background: rgba(52, 211, 153, 0.16);
+}
+
+/* Full Loop Closure / Deliverable Outcome Summary Card at the bottom of a Mandate */
+.loop-summary-card {
+  position: absolute;
+  border-radius: 9px;
+  background: linear-gradient(180deg, rgba(31, 31, 40, 0.96), rgba(22, 22, 29, 0.98));
+  border: 1px solid rgba(52, 211, 153, 0.36);
+  border-left: 3.5px solid var(--ok);
+  padding: 7px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.3);
+}
+
+.loop-summary-card.ls-working {
+  border-color: rgba(56, 189, 248, 0.38);
+  border-left-color: var(--gemini);
+}
+
+.loop-summary-card.ls-partial {
+  border-color: rgba(234, 179, 8, 0.38);
+  border-left-color: var(--warn);
+}
+
+.loop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.loop-title {
+  font-size: 11.2px;
+  font-weight: 700;
   color: var(--text-primary);
-  z-index: 5;
+}
+
+.loop-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.loop-tag {
+  font-family: var(--mono);
+  font-size: 9.4px;
+  padding: 1px 5.5px;
+  border-radius: 999px;
+  background: rgba(52, 211, 153, 0.11);
+  color: #6ee7b7;
+  border: 1px solid rgba(52, 211, 153, 0.25);
+}
+
+.loop-conclusion {
+  font-size: 11px;
+  line-height: 1.36;
+  color: var(--text-secondary);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.loop-deliverables {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  font-size: 10px;
+  color: var(--text-tertiary);
 }
 
 /* =========================================================================
-   FLOATING HOVER TOOLTIP CARD (Zero clutter until mouse hovers a Block!)
+   FLOATING HOVER TOOLTIP CARD (Main Blocks & Side Tool Mini-Blocks)
    ========================================================================= */
 
 .hover-card {
   position: fixed;
   z-index: 90;
-  width: min(320px, calc(100vw - 24px));
-  background: rgba(20, 20, 26, 0.97);
-  border: 1px solid rgba(147, 197, 253, 0.42);
+  width: min(345px, calc(100vw - 24px));
+  background: rgba(18, 18, 24, 0.98);
+  border: 1px solid rgba(147, 197, 253, 0.45);
   border-radius: 10px;
   padding: 9px 11px;
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.65);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.68);
   pointer-events: none;
   display: flex;
   flex-direction: column;
@@ -486,22 +695,20 @@ button.active-toggle {
 .hc-summary {
   color: var(--text-secondary);
   line-height: 1.38;
-  display: -webkit-box;
-  -webkit-line-clamp: 3;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
 }
 
 .hc-tools {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
   font-family: var(--mono);
   font-size: 10px;
   color: var(--text-secondary);
-  background: rgba(0, 0, 0, 0.28);
-  padding: 5px 7px;
+  background: rgba(0, 0, 0, 0.32);
+  padding: 6px 8px;
   border-radius: 6px;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 .hc-hint {
@@ -511,13 +718,311 @@ button.active-toggle {
 }
 
 /* =========================================================================
-   CLICK SLIDE-UP DETAIL DRAWER (Only opens when user clicks a Block!)
+   RESTORED TABS: DIVISION MATRIX (TAB 2) + AITP MONITOR (TAB 3) + LEDGER (TAB 4)
+   (Calm steady palette — zero orange blinking animations)
+   ========================================================================= */
+
+.panel-box {
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-primary);
+  border-radius: 10px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+.panel-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding-bottom: 7px;
+  border-bottom: 1px solid var(--border-secondary);
+}
+
+.panel-title {
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.panel-sub {
+  font-size: 11px;
+  font-family: var(--mono);
+  color: var(--text-secondary);
+}
+
+.baton-box {
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-primary);
+  border-left: 3.5px solid var(--gemini);
+  border-radius: 8px;
+  padding: 8px 11px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11.8px;
+}
+
+.split-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.split-bar {
+  height: 8px;
+  border-radius: 999px;
+  overflow: hidden;
+  display: flex;
+  background: var(--bg-tertiary);
+}
+.split-seg-gemini { background: var(--gemini); }
+.split-seg-codex { background: var(--codex); }
+.split-seg-verify { background: var(--ok); }
+
+.split-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.division-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 9px;
+}
+
+.role-card {
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-primary);
+  border-radius: 9px;
+  padding: 9px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.role-card:hover {
+  border-color: var(--accent);
+}
+
+.role-card.working {
+  border-color: var(--gemini);
+  background: rgba(56, 189, 248, 0.07);
+}
+
+.role-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.role-name {
+  font-weight: 700;
+  font-size: 12px;
+}
+
+.engine-tag {
+  font-family: var(--mono);
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 4px;
+}
+.eng-gemini { background: var(--gemini-bg); color: var(--gemini); }
+.eng-codex { background: var(--codex-bg); color: var(--codex); }
+.eng-det { background: var(--ok-bg); color: var(--ok); }
+
+.role-authority {
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--text-tertiary);
+}
+
+.role-charter {
+  font-size: 11.2px;
+  color: var(--text-secondary);
+  line-height: 1.38;
+}
+
+.role-live {
+  font-size: 10.8px;
+  color: var(--text-primary);
+  background: rgba(0, 0, 0, 0.24);
+  padding: 4px 7px;
+  border-radius: 5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.role-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--text-tertiary);
+  padding-top: 3px;
+  border-top: 1px solid var(--border-secondary);
+}
+
+/* AITP 5-Stage Cycle + Skills + Backbones (Calm steady colors, zero animation) */
+.cycle-track {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 7px;
+}
+
+.cycle-step {
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-primary);
+  border-radius: 8px;
+  padding: 8px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.cycle-step.st-done {
+  border-left: 3px solid var(--ok);
+}
+
+.cycle-step.st-working {
+  border-left: 3px solid var(--gemini);
+  background: rgba(56, 189, 248, 0.07);
+}
+
+.cycle-step.st-attention {
+  border-left: 3px solid var(--warn);
+}
+
+.cycle-step-title {
+  font-weight: 700;
+  font-size: 11.5px;
+}
+
+.cycle-step-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px;
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--text-secondary);
+}
+
+.skills-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+  gap: 7px;
+}
+
+.skill-chip {
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-primary);
+  border-radius: 8px;
+  padding: 7px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  cursor: pointer;
+}
+
+.skill-chip:hover {
+  border-color: var(--accent);
+}
+
+.skill-chip.used {
+  border-left: 3px solid var(--gemini);
+}
+
+.skill-chip.selected-skill {
+  border-color: var(--accent);
+  background: var(--accent-dim);
+}
+
+.skill-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px;
+}
+
+.skill-id {
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.skill-count {
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--gemini);
+}
+
+.backbone-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: 8px;
+}
+
+.backbone-card {
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-primary);
+  border-radius: 8px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+/* Chronological Event Ledger (Tab 4) */
+.ledger-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ledger-row {
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-primary);
+  border-radius: 8px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  cursor: pointer;
+}
+
+.ledger-row:hover {
+  border-color: var(--accent);
+}
+
+.ledger-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+/* =========================================================================
+   CLICK SLIDE-UP DETAIL DRAWER
    ========================================================================= */
 
 .drawer-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(0, 0, 0, 0.48);
+  background: rgba(0, 0, 0, 0.5);
   z-index: 70;
   display: flex;
   align-items: flex-end;
@@ -526,7 +1031,7 @@ button.active-toggle {
 
 .drawer-sheet {
   width: 100%;
-  max-height: 78vh;
+  max-height: 80vh;
   overflow-y: auto;
   background: var(--bg-secondary);
   border-top: 1.5px solid var(--accent);
@@ -535,7 +1040,7 @@ button.active-toggle {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  box-shadow: 0 -8px 30px rgba(0, 0, 0, 0.6);
+  box-shadow: 0 -8px 30px rgba(0, 0, 0, 0.65);
 }
 
 .drawer-head {
@@ -556,10 +1061,11 @@ button.active-toggle {
   border-radius: 4px;
   text-transform: uppercase;
 }
-.badge-pass, .badge-done { background: var(--ok-bg); color: var(--ok); }
-.badge-pass_with_caveats, .badge-revise { background: var(--warn-bg); color: var(--warn); }
+.badge-pass, .badge-done, .badge-ready { background: var(--ok-bg); color: var(--ok); }
+.badge-pass_with_caveats, .badge-revise, .badge-attention { background: var(--warn-bg); color: var(--warn); }
 .badge-fail, .badge-block, .badge-authority_alert { background: var(--err-bg); color: var(--err); }
 .badge-working { background: var(--gemini-bg); color: var(--gemini); }
+.badge-idle, .badge-pending { background: rgba(255, 255, 255, 0.06); color: var(--text-tertiary); }
 
 .meta-grid {
   display: grid;
@@ -582,8 +1088,8 @@ button.active-toggle {
 .file-pills { display: flex; flex-wrap: wrap; gap: 5px; }
 .file-pill {
   font-family: var(--mono);
-  font-size: 10.5px;
-  padding: 2px 7px;
+  font-size: 10px;
+  padding: 1.5px 6.5px;
   border-radius: 5px;
   background: var(--bg-tertiary);
   border: 1px solid var(--border-primary);

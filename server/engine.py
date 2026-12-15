@@ -1717,6 +1717,438 @@ def _node_status(node: Dict[str, Any]) -> str:
     return "pass" if node.get("exit_code", 0) == 0 else "fail"
 
 
+def _relativize_text_paths(text: str, cwd: str = "") -> str:
+    out = str(text or "")
+    if cwd:
+        cwd_clean = cwd.rstrip("/") + "/"
+        out = out.replace(cwd_clean, "")
+    home_str = str(Path.home()).rstrip("/")
+    if home_str:
+        # Strip noisy leading workspace prefix in display strings while keeping relative subpath
+        out = re.sub(
+            re.escape(home_str) + r"/(?:Playground/)?(?:agent-workspace/codex-superagent/[^/\s]+/)?",
+            "",
+            out,
+        )
+    return out
+
+
+def _clean_human_line(text: str, cwd: str = "", max_len: int = 86) -> str:
+    """Convert raw markdown / LaTeX / prompt text into a crisp, readable 1-sentence summary."""
+    s = _relativize_text_paths(str(text or ""), cwd)
+    # Replace common LaTeX tokens with readable Unicode math
+    latex_repls = [
+        (r"\\max\b", "max"),
+        (r"\\min\b", "min"),
+        (r"\\sin\b", "sin"),
+        (r"\\cos\b", "cos"),
+        (r"\\tan\b", "tan"),
+        (r"\\le\b|\\leq\b", "≤"),
+        (r"\\ge\b|\\geq\b", "≥"),
+        (r"\\neq\b|\\ne\b", "≠"),
+        (r"\\equiv\b", "≡"),
+        (r"\\approx\b", "≈"),
+        (r"\\pm\b", "±"),
+        (r"\\mp\b", "∓"),
+        (r"\\times\b", "×"),
+        (r"\\cdot\b", "·"),
+        (r"\\to\b|\\rightarrow\b", "→"),
+        (r"\\in\b", "∈"),
+        (r"\\pi\b", "π"),
+        (r"\\delta\b", "δ"),
+        (r"\\eta\b", "η"),
+        (r"\\varphi\b|\\phi\b", "φ"),
+        (r"\\infty\b", "∞"),
+    ]
+    for pat, rep in latex_repls:
+        s = re.sub(pat, rep, s)
+    s = re.sub(r"\\\(|\\\)|\\\[|\\\]", "", s)
+    s = s.replace("**", "").replace("`", "")
+    s = re.sub(r"^\s*(?:[-*•]|\d+\.)\s*", "", s)
+    s = re.sub(r"^(?:Result|Summary|Task|Mandate Summary)\s*:\s*", "", s, flags=re.I)
+    s = " ".join(s.split())
+    if s and s[0].islower() and s[0].isascii():
+        s = s[0].upper() + s[1:]
+    if len(s) > max_len:
+        s = s[: max_len - 1].rstrip(" ,;:.，；：") + "…"
+    return s
+
+
+def _read_prompt_section(run_dir: Path, heading_prefixes: Tuple[str, ...]) -> str:
+    prompt_file = run_dir / "prompt.md"
+    if not prompt_file.exists():
+        return ""
+    try:
+        lines = prompt_file.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return ""
+    capturing = False
+    collected: List[str] = []
+    for ln in lines:
+        stripped = ln.strip()
+        if stripped.startswith("## "):
+            title = stripped[3:].strip().lower()
+            if any(title.startswith(hp.lower()) for hp in heading_prefixes):
+                capturing = True
+                continue
+            if capturing:
+                break
+        elif capturing and stripped:
+            collected.append(stripped)
+            if len(" ".join(collected)) > 260:
+                break
+    return " ".join(collected)
+
+
+def _first_sentence(text: str, cwd: str = "", max_len: int = 84) -> str:
+    raw = _relativize_text_paths(str(text or "").strip(), cwd)
+    if not raw:
+        return ""
+    # Strip boilerplate instructions from worker prompts
+    raw = re.sub(r"^Read\s+`?research\.md`?\s+and\s+", "", raw, flags=re.I)
+    raw = re.sub(r"\(using\s+[^)]*python[^)]*\)\s*", "", raw, flags=re.I)
+    raw = re.sub(r"\s*Do NOT edit\s+`?research\.md`?\.?", "", raw, flags=re.I)
+    first_line = next((ln.strip() for ln in raw.splitlines() if ln.strip()), "")
+    # Split on Chinese period or English sentence boundary (avoiding decimal numbers like 1.5 or .py)
+    parts = re.split(r"(?:[。！？]|(?<![0-9A-Za-z_])\.[ \t]+)", first_line, maxsplit=1)
+    sent = parts[0] if parts and parts[0] else first_line
+    return _clean_human_line(sent, cwd=cwd, max_len=max_len)
+
+
+def _extract_goal_and_outcome(summary: Dict[str, Any], run_dir: Path, cwd: str = "") -> Tuple[str, str]:
+    """Return (goal_line, outcome_line): 1-sentence task goal and 1-sentence deliverable/result."""
+    kind = str(summary.get("kind") or "ticket")
+    is_active = bool(summary.get("is_active") or summary.get("status") == "active")
+    m_sum = str(summary.get("mandate_summary") or "").strip()
+    resp = str(summary.get("response") or "").strip()
+    changed = [
+        _relativize_text_paths(str(f), cwd)
+        for f in (summary.get("changed_files") or [])
+        if f
+    ]
+    targets = [
+        _relativize_text_paths(str(f), cwd)
+        for f in (summary.get("target_files") or [])
+        if f
+    ]
+    structured = (
+        summary.get("structured_response")
+        if isinstance(summary.get("structured_response"), dict)
+        else {}
+    )
+
+    goal = ""
+    outcome = ""
+
+    if is_active:
+        preview = str(summary.get("task_preview") or m_sum or summary.get("live_action") or "正在执行任务…")
+        goal = _first_sentence(preview, cwd=cwd, max_len=82)
+        outcome = _clean_human_line(str(summary.get("live_action") or "实时运行中…"), cwd=cwd, max_len=78)
+        return goal, outcome
+
+    if kind == "mandate":
+        goal = _first_sentence(m_sum or resp or "锚定课题研究目标、分工契约与权限边界", cwd=cwd, max_len=82)
+        outcome = "已锚定 Mandate 任务边界并授权下游支线"
+        return goal, outcome
+
+    if kind == "gemini_ticket":
+        nid = str(summary.get("id") or summary.get("ticket_id") or "")
+        short_files = ", ".join(Path(f).name for f in changed[:2])
+        if not m_sum and ("：" in resp or ":" in resp[:60]):
+            sep = "：" if "：" in resp else ":"
+            head, tail = resp.split(sep, 1)
+            head_goal = re.sub(r"^完成", "执行", head.strip())
+            goal = _first_sentence(head_goal, cwd=cwd, max_len=82)
+            tail_clean = _first_sentence(tail.strip(), cwd=cwd, max_len=66)
+            outcome = _clean_human_line(
+                f"产出 {short_files} · {tail_clean}" if (short_files and tail_clean) else (tail_clean or f"产出 {short_files}"),
+                cwd=cwd,
+                max_len=86,
+            )
+            return goal, outcome
+        if "-R" in nid or "盲审" in resp[:40] or "修订" in resp[:40]:
+            goal = _first_sentence(m_sum or resp, cwd=cwd, max_len=82)
+        else:
+            goal = _first_sentence(m_sum or resp or "执行理论解析推导与文献综合", cwd=cwd, max_len=82)
+        if short_files:
+            res_detail = _first_sentence(resp, cwd=cwd, max_len=56)
+            outcome = _clean_human_line(f"产出 {short_files} · {res_detail}" if res_detail else f"产出 {short_files}", cwd=cwd, max_len=84)
+        else:
+            outcome = _first_sentence(resp, cwd=cwd, max_len=82)
+        return goal, outcome
+
+    if kind in ("ticket", "ticket_reply"):
+        sec_names = ("Follow-up", "Repair", "Task") if kind == "ticket_reply" else ("Task",)
+        prompt_task = _read_prompt_section(run_dir, sec_names)
+        goal = _first_sentence(prompt_task or m_sum or resp or "执行沙箱代码实现与数值计算验算", cwd=cwd, max_len=84)
+
+        # Extract concise Result line from structured/numbered Codex response
+        res_line = ""
+        for ln in resp.splitlines():
+            s_ln = ln.strip()
+            if not s_ln or s_ln.startswith("{"):
+                continue
+            if re.search(r"\bResult\b|结论|结果", s_ln, re.I) or not res_line:
+                res_line = s_ln
+                if re.search(r"\bResult\b|结论|结果", s_ln, re.I):
+                    break
+        short_files = ", ".join(Path(f).name for f in changed[:2])
+        cleaned_res = _clean_human_line(res_line, cwd=cwd, max_len=64) if res_line else ""
+        if short_files and cleaned_res:
+            outcome = _clean_human_line(f"产出 {short_files} · {cleaned_res}", cwd=cwd, max_len=86)
+        elif short_files:
+            outcome = f"产出文件: {short_files}"
+        else:
+            outcome = cleaned_res or ("执行完成" if summary.get("exit_code", 0) == 0 else "执行失败")
+        return goal, outcome
+
+    if kind == "fast_path_gate":
+        checks = summary.get("checks") or []
+        names = ", ".join(str(c.get("name") or "check") for c in checks[:3])
+        goal = _clean_human_line(
+            f"零 LLM 确定性门控：运行 {len(checks)} 项硬校验 ({names})" if checks else "运行零 LLM 确定性硬门控校验",
+            cwd=cwd,
+            max_len=82,
+        )
+        dur = summary.get("duration_seconds") or 0
+        if summary.get("passed"):
+            outcome = f"✓ {len(checks)}/{len(checks)} 项硬校验全绿通过 ({dur}s)"
+        else:
+            failed = ", ".join(summary.get("failed_checks") or ["check"])
+            outcome = _clean_human_line(f"✗ 未通过 ({failed}) · 触发打回自修", cwd=cwd, max_len=82)
+        return goal, outcome
+
+    if kind == "blind_review":
+        rev_q = _read_prompt_section(run_dir, ("Review Question",))
+        if targets:
+            short_t = ", ".join(Path(t).name for t in targets[:3])
+            more = f" 等{len(targets)}份文件" if len(targets) > 3 else ""
+            goal = _clean_human_line(f"零历史独立盲审：交叉核验 {short_t}{more}", cwd=cwd, max_len=84)
+        else:
+            goal = _first_sentence(rev_q or m_sum or "零历史独立盲审与对抗核验", cwd=cwd, max_len=84)
+
+        verdict = str(structured.get("verdict") or summary.get("verdict") or "").lower()
+        checked_n = len(structured.get("checked_items") or [])
+        find_n = len(structured.get("findings") or [])
+        if verdict in ("pass", "pass_with_caveats"):
+            v_tag = "通过(含注记)" if verdict == "pass_with_caveats" else "全绿通过"
+            outcome = f"✓ 盲审{v_tag} · 独立核验 {checked_n} 条路径 ({find_n} 项错误)"
+        elif verdict in ("revise", "block"):
+            outcome = f"⚠ 盲审要求修订 ({verdict.upper()}) · 捕获 {find_n} 项严谨性问题"
+        else:
+            outcome = _first_sentence(str(structured.get("summary") or resp), cwd=cwd, max_len=82)
+        return goal, outcome
+
+    if kind == "integration":
+        goal = "由 Router 汇总多支线验证证据并收敛回写主笔记 research.md"
+        outcome = _first_sentence(resp or summary.get("proposed_implication") or "已完成主笔记收敛回写", cwd=cwd, max_len=86)
+        return goal, outcome
+
+    goal = _first_sentence(m_sum or resp or f"执行节点 {kind}", cwd=cwd, max_len=82)
+    outcome = _first_sentence(resp, cwd=cwd, max_len=82)
+    return goal, outcome
+
+
+def _count_all_codex_commands(run_dir: Path, cwd: str = "") -> List[str]:
+    """Extract all shell commands executed inside a Codex run's events.jsonl for hover inspection."""
+    events_file = run_dir / "events.jsonl"
+    if not events_file.exists():
+        return []
+    cmds: List[str] = []
+    try:
+        with events_file.open("r", encoding="utf-8", errors="replace") as ef:
+            for idx, line in enumerate(ef):
+                if idx > 1200:
+                    break
+                s = line.strip()
+                if not s.startswith("{"):
+                    continue
+                try:
+                    ev = json.loads(s)
+                except json.JSONDecodeError:
+                    continue
+                if ev.get("type") == "item.completed":
+                    item = ev.get("item") or {}
+                    if item.get("type") in ("command_execution", "local_shell_call"):
+                        raw_cmd = " ".join(str(item.get("command") or "").split())
+                        # Strip outer /bin/bash -lc wrapper for clean readability
+                        raw_cmd = re.sub(r"^/bin/bash\s+-lc\s+['\"]?", "", raw_cmd)
+                        raw_cmd = re.sub(r"['\"]$", "", raw_cmd)
+                        raw_cmd = _relativize_text_paths(raw_cmd, cwd)
+                        rc = item.get("exit_code")
+                        suffix = f" [exit {rc}]" if rc not in (None, 0) else ""
+                        cmds.append(f"$ {raw_cmd[:110]}{suffix}")
+    except OSError:
+        pass
+    return cmds
+
+
+def _build_side_tools(
+    summary: Dict[str, Any],
+    run_dir: Path,
+    skills_used: List[str],
+    cwd: str = "",
+) -> List[Dict[str, Any]]:
+    """
+    Build up to 4 compact Side-Mounted Tool Mini-Blocks for the process tree.
+    Each mini-block renders minimal text beside the Main Block and reveals full details on hover.
+    """
+    kind = str(summary.get("kind") or "ticket")
+    is_active = bool(summary.get("is_active") or summary.get("status") == "active")
+    side: List[Dict[str, Any]] = []
+
+    # 1. MCP / Orchestration Dispatch Primitive
+    mcp_short_map = {
+        "mandate": "mandate",
+        "gemini_ticket": "subagent",
+        "ticket": "codex_exec",
+        "ticket_reply": "codex_reply",
+        "fast_path_gate": "fast_gate",
+        "blind_review": "blind_review",
+        "integration": "integrate",
+    }
+    mcp_sig = _describe_mcp_tool_call(summary)
+    sb = summary.get("sandbox") or ("Zero-LLM" if kind == "fast_path_gate" else "Router")
+    side.append(
+        {
+            "icon": "🛠️",
+            "label": mcp_short_map.get(kind, "tool_call"),
+            "kind": "mcp",
+            "status": "info",
+            "detail_title": "Superagent 调度工具调用",
+            "detail_lines": [
+                mcp_sig,
+                f"沙箱权限: {sb}",
+            ],
+            "open_file": "",
+        }
+    )
+
+    # 2. AITP Skills Invoked
+    if skills_used:
+        first_sk = (
+            skills_used[0]
+            .replace("aitp-human-", "")
+            .replace("aitp-", "")
+            .replace("codex-", "")
+        )
+        sk_label = f"{first_sk}+{len(skills_used) - 1}" if len(skills_used) > 1 else first_sk
+        side.append(
+            {
+                "icon": "🧭",
+                "label": sk_label[:12],
+                "kind": "skill",
+                "status": "pass",
+                "detail_title": f"AITP 技能挂载 ({len(skills_used)})",
+                "detail_lines": [f"• {sk}" for sk in skills_used],
+                "open_file": "",
+            }
+        )
+
+    # 3. Shell / Numerical Commands OR Fast-Path Deterministic Checks OR Live Stream
+    if is_active:
+        acts = [str(a) for a in (summary.get("recent_actions") or []) if a][-6:]
+        if not acts and summary.get("live_action"):
+            acts = [str(summary["live_action"])]
+        if acts:
+            side.append(
+                {
+                    "icon": "⏳",
+                    "label": f"实时×{summary.get('event_count') or len(acts)}",
+                    "kind": "live",
+                    "status": "info",
+                    "detail_title": "实时工具执行流",
+                    "detail_lines": acts,
+                    "open_file": "",
+                }
+            )
+    elif kind == "fast_path_gate":
+        checks = summary.get("checks") or []
+        passed_n = sum(1 for c in checks if c.get("passed"))
+        all_ok = passed_n == len(checks)
+        side.append(
+            {
+                "icon": "⚡",
+                "label": f"校验 {passed_n}/{len(checks)}",
+                "kind": "check",
+                "status": "pass" if all_ok else "fail",
+                "detail_title": f"零 LLM 确定性校验 ({passed_n}/{len(checks)} 通过)",
+                "detail_lines": [
+                    f"[{'PASS' if c.get('passed') else 'FAIL'}] {c.get('name')} ({c.get('duration_seconds', 0)}s)\n  $ {_relativize_text_paths(str(c.get('command') or ''), cwd)[:100]}"
+                    for c in checks
+                ],
+                "open_file": "",
+            }
+        )
+    elif kind in ("ticket", "ticket_reply", "blind_review"):
+        cmds = _count_all_codex_commands(run_dir, cwd=cwd)
+        if cmds:
+            has_err = any("[exit " in c for c in cmds)
+            side.append(
+                {
+                    "icon": "💻",
+                    "label": f"终端×{len(cmds)}",
+                    "kind": "cmd",
+                    "status": "warn" if has_err else "pass",
+                    "detail_title": f"沙箱终端命令调用 ({len(cmds)} 次)",
+                    "detail_lines": cmds[:8] + ([f"…共 {len(cmds)} 条命令（点击节点看完整日志）"] if len(cmds) > 8 else []),
+                    "open_file": "",
+                }
+            )
+
+    # 4. File Artifacts OR Blind-Review Structured Verdict
+    structured = (
+        summary.get("structured_response")
+        if isinstance(summary.get("structured_response"), dict)
+        else {}
+    )
+    if kind == "blind_review" and (structured.get("verdict") or summary.get("verdict")):
+        verdict = str(structured.get("verdict") or summary.get("verdict"))
+        find_n = len(structured.get("findings") or [])
+        checked_n = len(structured.get("checked_items") or [])
+        short_v = verdict.replace("pass_with_caveats", "caveat")
+        t_files = [_relativize_text_paths(str(f), cwd) for f in (summary.get("target_files") or []) if f]
+        lines = [f"裁决: {verdict} · 独立核验 {checked_n} 项 · 问题 {find_n} 项"]
+        for fd in (structured.get("findings") or [])[:3]:
+            if isinstance(fd, dict):
+                lines.append(f"[{fd.get('severity', 'info')}] {fd.get('location', '')}: {str(fd.get('issue', ''))[:72]}")
+        if t_files:
+            lines.append("审计文件: " + ", ".join(t_files[:4]))
+        side.append(
+            {
+                "icon": "🔍",
+                "label": f"{short_v[:8]}" + (f"({find_n})" if find_n else ""),
+                "kind": "verdict",
+                "status": "pass" if verdict in ("pass", "pass_with_caveats") else "warn",
+                "detail_title": "跨模型零历史盲审报告",
+                "detail_lines": lines,
+                "open_file": t_files[0] if t_files else "",
+            }
+        )
+    else:
+        files = [
+            _relativize_text_paths(str(f), cwd)
+            for f in (summary.get("changed_files") or summary.get("target_files") or [])
+            if f
+        ]
+        if files:
+            primary_name = Path(files[0]).name
+            f_label = primary_name[:11] if len(files) == 1 else f"{primary_name[:8]}+{len(files) - 1}"
+            side.append(
+                {
+                    "icon": "📝" if summary.get("changed_files") else "📄",
+                    "label": f_label,
+                    "kind": "file",
+                    "status": "pass",
+                    "detail_title": f"关联文件产物 ({len(files)} 份，点击打开)",
+                    "detail_lines": [f"• {f}" for f in files[:6]],
+                    "open_file": files[0],
+                }
+            )
+
+    return side[:4]
+
+
 def _describe_mcp_tool_call(summary: Dict[str, Any]) -> str:
     """Reconstruct the exact top-level Superagent / MCP tool invocation for process-tree display."""
     kind = str(summary.get("kind") or "ticket")
@@ -1964,8 +2396,17 @@ def _compact_node(summary: Dict[str, Any], spill_root: Path) -> Dict[str, Any]:
         )
 
     auth = summary.get("authority_violations") or {"forbidden_hits": [], "out_of_scope_hits": []}
+    node_cwd = summary.get("cwd") or str(spill_root.parent)
+    clean_changed = _filter_spill_paths(
+        list(summary.get("changed_files") or []),
+        Path(node_cwd),
+        spill_root,
+    )
+    summary_clean = {**summary, "changed_files": clean_changed}
     run_dir_path = Path(summary.get("spill_dir") or str(spill_root / nid))
-    substeps = _extract_node_substeps(summary, run_dir_path)
+    substeps = _extract_node_substeps(summary_clean, run_dir_path)
+    goal_line, outcome_line = _extract_goal_and_outcome(summary_clean, run_dir_path, cwd=node_cwd)
+    side_tools = _build_side_tools(summary_clean, run_dir_path, skills_used, cwd=node_cwd)
     raw_parents = list(summary.get("parent_ids") or [])
     if summary.get("parent_ticket_id") and summary["parent_ticket_id"] not in raw_parents:
         raw_parents.insert(0, summary["parent_ticket_id"])
@@ -1975,6 +2416,9 @@ def _compact_node(summary: Dict[str, Any], spill_root: Path) -> Dict[str, Any]:
         "kind": kind,
         "lane": lane,
         "status": status,
+        "goal_line": goal_line,
+        "outcome_line": outcome_line,
+        "side_tools": side_tools,
         "aitp_skills": skills_used,
         "aitp_phase": phase_used,
         "mandate_id": summary.get("mandate_id") or "M-00",
@@ -1986,14 +2430,14 @@ def _compact_node(summary: Dict[str, Any], spill_root: Path) -> Dict[str, Any]:
         "worker_model": model,
         "sandbox": summary.get("sandbox"),
         "allowed_paths": summary.get("allowed_paths") or [],
-        "cwd": summary.get("cwd") or str(spill_root.parent),
+        "cwd": node_cwd,
         "thread_id": summary.get("thread_id"),
         "started_at": summary.get("started_at") or summary.get("ts") or "",
         "finished_at": summary.get("finished_at") or summary.get("ts") or "",
         "duration_seconds": summary.get("duration_seconds") or 0,
         "tokens": tokens,
         "usage": usage,
-        "changed_files": summary.get("changed_files") or [],
+        "changed_files": clean_changed,
         "target_files": summary.get("target_files") or [],
         "authority_violations": auth,
         "checks": checks_compact,
@@ -2069,6 +2513,20 @@ def _load_nodes_from_root(spill_root: Path) -> Tuple[List[Dict[str, Any]], List[
             akind, act.get("aitp_skills"), act.get("aitp_phase")
         )
         live_act = str(act.get("live_action") or act.get("task_preview") or "Running...")
+        act_cwd = str(act.get("cwd") or str(spill_root.parent))
+        act_summary_stub = {
+            "id": aid,
+            "kind": akind,
+            "is_active": True,
+            "task_preview": act.get("task_preview") or "",
+            "live_action": live_act,
+            "recent_actions": act.get("recent_actions") or [live_act],
+            "event_count": act.get("event_count") or 0,
+            "sandbox": act.get("sandbox"),
+            "allowed_paths": act.get("allowed_paths") or [],
+        }
+        act_goal, act_outcome = _extract_goal_and_outcome(act_summary_stub, spill_root / aid, cwd=act_cwd)
+        act_side_tools = _build_side_tools(act_summary_stub, spill_root / aid, skills_used, cwd=act_cwd)
         nodes_by_id[aid] = {
             "id": aid,
             "kind": akind,
@@ -2079,6 +2537,9 @@ def _load_nodes_from_root(spill_root: Path) -> Tuple[List[Dict[str, Any]], List[
             ),
             "status": "working",
             "is_active": True,
+            "goal_line": act_goal,
+            "outcome_line": act_outcome,
+            "side_tools": act_side_tools,
             "aitp_skills": skills_used,
             "aitp_phase": phase_used,
             "mandate_id": act.get("mandate_id") or "M-00",
@@ -2506,7 +2967,17 @@ def _build_mandate_logic_tree(mandate: Dict[str, Any]) -> Dict[str, Any]:
 
         elif kind in ("ticket", "gemini_ticket"):
             p = exp_parent if exp_parent else (root_id if root_id in nodes_by_id else None)
-            ek = "dispatch"
+            p_node = nodes_by_id.get(p) if p else None
+            if (
+                p_node
+                and (
+                    p_node.get("kind") == "blind_review"
+                    or (p_node.get("kind") == "fast_path_gate" and p_node.get("status") == "fail")
+                )
+            ) or re.search(r"-R\d+$", nid):
+                ek = "repair"
+            else:
+                ek = "dispatch"
 
         elif kind == "fast_path_gate":
             if exp_parent:
@@ -2630,6 +3101,22 @@ def _build_mandate_logic_tree(mandate: Dict[str, Any]) -> Dict[str, Any]:
         n["logical_parent_id"] = parent_of.get(n["id"])
         n["merged_from_ids"] = merge_parents_of.get(n["id"], [])
         n["edge_kind"] = edge_kind_of.get(n["id"], "dispatch")
+
+        # Mark explicit sub-loop closure milestones so small finished loops show clear notes on the graph
+        ek_now = n["edge_kind"]
+        p_node = nodes_by_id.get(n["logical_parent_id"]) if n["logical_parent_id"] else None
+        if ek_now == "repair" and n.get("status") == "pass":
+            origin = "盲审返修" if (p_node and p_node.get("kind") == "blind_review") else "门控自修"
+            n["subloop_note"] = f"⟳ {origin}小闭环完成：{n.get('outcome_line') or '问题已修复收敛'}"
+        elif (
+            n.get("kind") == "fast_path_gate"
+            and n.get("status") == "pass"
+            and p_node
+            and edge_kind_of.get(p_node["id"]) == "repair"
+        ):
+            n["subloop_note"] = f"⟳ 自修验证小闭环通过：{n.get('outcome_line') or '复测全绿'}"
+        else:
+            n["subloop_note"] = ""
 
     # 2) DFS Pre-order traversal for structured tree rows
     tree_rows: List[Dict[str, Any]] = []
@@ -2762,6 +3249,91 @@ def _build_mandate_logic_tree(mandate: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def _build_mandate_loop_summary(mandate: Dict[str, Any]) -> Dict[str, Any]:
+    """Summarize loop completion, sub-loops closed, and concrete deliverables for a Mandate."""
+    nodes: List[Dict[str, Any]] = mandate.get("nodes") or []
+    cwd = str(mandate.get("cwd") or "")
+    mid = str(mandate.get("mandate_id") or "M-00")
+
+    has_working = any(n.get("status") == "working" for n in nodes)
+    int_nodes = [n for n in nodes if n.get("kind") == "integration" and n.get("status") == "pass"]
+    rev_nodes = [n for n in nodes if n.get("kind") == "blind_review"]
+    fp_nodes = [n for n in nodes if n.get("kind") == "fast_path_gate"]
+    repair_nodes = [n for n in nodes if n.get("edge_kind") == "repair"]
+
+    deliverables: List[str] = []
+    for n in nodes:
+        for f in (n.get("changed_files") or []):
+            rel = _relativize_text_paths(str(f), cwd)
+            if rel and rel not in deliverables:
+                deliverables.append(rel)
+
+    loops_completed: List[str] = []
+    branch_cnt = int(mandate.get("branch_count") or 1)
+    if branch_cnt > 1:
+        loops_completed.append(f"⑂ {branch_cnt} 支线并行")
+    if fp_nodes:
+        last_fp = fp_nodes[-1]
+        chk_n = len(last_fp.get("checks") or [])
+        if last_fp.get("status") == "pass":
+            loops_completed.append(f"⚡ 0-LLM 门控通过 ({chk_n}/{chk_n})")
+        else:
+            loops_completed.append("⚡ 0-LLM 门控拦截")
+    if rev_nodes:
+        last_rev = rev_nodes[-1]
+        v = str(last_rev.get("verdict") or last_rev.get("status") or "")
+        chk_items = len(last_rev.get("checked_items") or [])
+        if v in ("pass", "pass_with_caveats"):
+            loops_completed.append(f"🔍 独立盲审放行 ({chk_items}项核验)")
+        elif repair_nodes:
+            loops_completed.append(f"⟳ 盲审返修小闭环 ({len(last_rev.get('findings') or [])}项修复)")
+        else:
+            loops_completed.append(f"🔍 盲审待修订 ({v})")
+    elif repair_nodes:
+        loops_completed.append(f"⟳ 自修小闭环 ({len(repair_nodes)}轮)")
+
+    if int_nodes:
+        loops_completed.append("✅ 主笔记收敛")
+        last_int = int_nodes[-1]
+        conclusion = _clean_human_line(
+            str(last_int.get("response_preview") or last_int.get("outcome_line") or "闭环成果已并入主笔记 research.md"),
+            cwd=cwd,
+            max_len=145,
+        )
+        is_closed = not has_working
+        status = "working" if has_working else "closed"
+        title = f"🏁 {mid} Loop 闭环小结与成果产出"
+    elif has_working:
+        act = next((n for n in reversed(nodes) if n.get("status") == "working"), nodes[-1])
+        conclusion = _clean_human_line(
+            f"正在执行 {act['id']} ({act['worker_role']})：{act.get('outcome_line') or act.get('goal_line') or ''}",
+            cwd=cwd,
+            max_len=135,
+        )
+        is_closed = False
+        status = "working"
+        title = f"⏳ {mid} 实时 Loop 进展"
+    else:
+        last_n = nodes[-1] if nodes else {}
+        conclusion = _clean_human_line(
+            str(last_n.get("outcome_line") or mandate.get("summary") or "阶段节点已执行完毕"),
+            cwd=cwd,
+            max_len=140,
+        )
+        is_closed = bool(rev_nodes and rev_nodes[-1].get("status") in ("pass", "pass_with_caveats"))
+        status = "closed" if is_closed else "partial"
+        title = f"{'🏁' if is_closed else '📌'} {mid} 阶段成果小结"
+
+    return {
+        "is_closed": is_closed,
+        "status": status,
+        "title": title,
+        "conclusion": conclusion,
+        "loops_completed": loops_completed,
+        "deliverables": deliverables[:6],
+    }
+
+
 def get_board_snapshot(
     *,
     spill_root: Optional[str] = None,
@@ -2851,6 +3423,7 @@ def get_board_snapshot(
         m["tree_rows"] = logic["tree_rows"]
         m["dag"] = logic["dag"]
         m["branch_count"] = logic["dag"]["branch_count"]
+        m["loop_summary"] = _build_mandate_loop_summary(m)
 
     mandates = sorted(mandates_map.values(), key=lambda m: m["updated_at"], reverse=True)
     timeline = sorted(

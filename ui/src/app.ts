@@ -30,6 +30,25 @@ interface SubStep {
   status: 'pass' | 'fail' | 'info';
 }
 
+interface SideToolBlock {
+  icon: string;
+  label: string;
+  kind: string;
+  status: string;
+  detail_title: string;
+  detail_lines: string[];
+  open_file?: string;
+}
+
+interface LoopSummary {
+  is_closed: boolean;
+  status: 'closed' | 'working' | 'partial';
+  title: string;
+  conclusion: string;
+  loops_completed: string[];
+  deliverables: string[];
+}
+
 interface ActiveRun {
   id: string;
   kind: string;
@@ -51,6 +70,10 @@ interface SuperagentNode {
   lane: string;
   status: string;
   is_active?: boolean;
+  goal_line?: string;
+  outcome_line?: string;
+  subloop_note?: string;
+  side_tools?: SideToolBlock[];
   aitp_skills: string[];
   aitp_phase: string;
   mandate_id: string;
@@ -128,7 +151,20 @@ interface RosterLane {
   total_runs: number;
   pass_count: number;
   fail_count: number;
+  latest_id?: string | null;
+  latest_mandate?: string | null;
   live_activity?: string;
+  owned_files?: string[];
+}
+
+interface CycleStage {
+  stage: string;
+  title: string;
+  primary_skill: string;
+  state: 'working' | 'done' | 'attention' | 'pending';
+  count: number;
+  failed_count: number;
+  latest_id?: string | null;
 }
 
 interface SkillStat {
@@ -142,6 +178,17 @@ interface SkillStat {
   last_step_id?: string | null;
 }
 
+interface BackboneInfo {
+  topic: string;
+  cwd: string;
+  path: string;
+  title: string;
+  line_count: number;
+  mandates: string[];
+  has_verified_chain: boolean;
+  updated_at: string;
+}
+
 interface MandateGroup {
   group_key: string;
   mandate_id: string;
@@ -152,6 +199,7 @@ interface MandateGroup {
   nodes: SuperagentNode[];
   dag?: MandateDag;
   branch_count?: number;
+  loop_summary?: LoopSummary;
   total_duration_seconds: number;
   total_tokens: number;
   has_authority_alert: boolean;
@@ -169,28 +217,41 @@ interface BoardSnapshot {
   collab_summary: {
     baton_owner: string;
     next_handoff: string;
+    gemini_runs: number;
+    codex_compute_runs: number;
+    verify_and_gate_runs: number;
+    gemini_pct: number;
+    codex_pct: number;
+    verify_pct: number;
     total_tokens: number;
     total_duration_seconds: number;
+    authority_violations_count: number;
   };
   roster: RosterLane[];
   aitp: {
     installed_count: number;
     invoked_unique_count: number;
     total_skill_invocations: number;
+    cycle_stages: CycleStage[];
     skills: SkillStat[];
+    backbones: BackboneInfo[];
   };
   mandates: MandateGroup[];
+  timeline?: SuperagentNode[];
 }
+
+type TabId = 'tree' | 'division' | 'aitp' | 'ledger';
 
 const state: {
   snapshot: BoardSnapshot | null;
   lastFingerprint: string;
+  activeTab: TabId;
   selectedRoot: string;
-  chronologicalTasks: boolean; // true = top-to-bottom oldest->newest along vertical time axis
-  showToolBlocks: boolean;     // toggle inline tool satellite blocks on the canvas
+  chronologicalTasks: boolean;
+  showSideTools: boolean;
   laneFilter: string | null;
   skillFilter: string | null;
-  drawerNodeKey: string | null; // null = closed (100% big graph visible!)
+  drawerNodeKey: string | null;
   artifactContent: string | null;
   artifactFiles: string[];
   canMessage: boolean;
@@ -200,9 +261,10 @@ const state: {
 } = {
   snapshot: null,
   lastFingerprint: '',
+  activeTab: 'tree',
   selectedRoot: 'ALL',
   chronologicalTasks: true,
-  showToolBlocks: false,
+  showSideTools: true,
   laneFilter: null,
   skillFilter: null,
   drawerNodeKey: null,
@@ -214,15 +276,21 @@ const state: {
   toastText: null,
 };
 
-const app = new App({ name: '反重力 Superagent', version: '0.6.0' }, {});
+const app = new App({ name: '反重力 Superagent', version: '0.7.0' }, {});
 const nodeLookup = new Map<string, SuperagentNode>();
+const sideToolLookup = new Map<string, { node: SuperagentNode; tool: SideToolBlock }>();
 
 function computeFingerprint(snap: BoardSnapshot): string {
   const activeKey = (snap.active_runs || [])
     .map((a) => `${a.id}:${a.event_count || 0}:${a.live_action || ''}`)
     .join('|');
   const mandateKey = (snap.mandates || [])
-    .map((m) => `${m.group_key}:${m.nodes.map((n) => `${n.id}:${n.status}:${(n.substeps || []).length}`).join(',')}`)
+    .map(
+      (m) =>
+        `${m.group_key}:${m.nodes
+          .map((n) => `${n.id}:${n.status}:${(n.side_tools || []).length}:${n.outcome_line || ''}`)
+          .join(',')}`,
+    )
     .join('||');
   return `${snap.selected_root}#${snap.total_nodes}#${activeKey}#${mandateKey}`;
 }
@@ -349,9 +417,11 @@ async function attachNodeToChat(node: SuperagentNode) {
   const text = [
     `[Superagent ${node.mandate_id} / ${node.id}]`,
     `Role: ${node.worker_role} (${node.worker_model}) | Status: ${node.status}`,
+    `Goal: ${node.goal_line || ''}`,
+    `Outcome: ${node.outcome_line || ''}`,
     `AITP: ${(node.aitp_skills || []).join(', ')}`,
     `CWD: ${node.cwd}`,
-    node.review_summary || node.response_preview.slice(0, 900),
+    node.review_summary || node.response_preview.slice(0, 800),
   ]
     .filter(Boolean)
     .join('\n');
@@ -385,25 +455,33 @@ async function sendFollowupPrompt(promptText: string) {
 }
 
 function shortBlockLabel(n: SuperagentNode): string {
-  if (n.status === 'working') return '运行中…';
+  if (n.status === 'working') return '运行中';
   switch (n.kind) {
     case 'mandate':
-      return 'Gemini · 授权';
+      return 'Gemini·授权';
     case 'gemini_ticket':
-      return n.id.includes('-R') ? 'Gemini · 修订' : 'Gemini · 推演';
+      return n.edge_kind === 'repair' || n.id.includes('-R') ? 'Gemini·返修' : 'Gemini·推演';
     case 'ticket':
-      return 'Codex · 计算';
+      return 'Codex·计算';
     case 'ticket_reply':
-      return 'Codex · 自修';
+      return 'Codex·自修';
     case 'fast_path_gate':
-      return n.status === 'pass' ? '0-LLM · PASS' : '0-LLM · FAIL';
+      return '0-LLM·门控';
     case 'blind_review':
-      return `盲审 · ${(n.verdict || n.status).toUpperCase().replace('PASS_WITH_CAVEATS', 'CAVEAT')}`;
+      return 'Codex·盲审';
     case 'integration':
-      return 'Gemini · 回写';
+      return 'Gemini·回写';
     default:
       return n.kind;
   }
+}
+
+function outcomeToneClass(n: SuperagentNode): string {
+  if (n.status === 'working') return 'out-work';
+  if (n.status === 'fail' || n.status === 'block' || n.status === 'authority_alert') return 'out-fail';
+  if (n.status === 'revise' || n.status === 'pass_with_caveats') return 'out-warn';
+  if (n.kind === 'mandate') return '';
+  return 'out-pass';
 }
 
 function shortSkillName(sk: string): string {
@@ -412,6 +490,13 @@ function shortSkillName(sk: string): string {
     .replace(/^aitp-/, '')
     .replace(/^experimental-/, 'exp-')
     .replace(/^codex-/, '');
+}
+
+function engineBadgeClass(eng: string): string {
+  const low = eng.toLowerCase();
+  if (low.includes('gemini')) return 'eng-gemini';
+  if (low.includes('codex')) return 'eng-codex';
+  return 'eng-det';
 }
 
 function formatOffset(sec?: number): string {
@@ -443,33 +528,67 @@ function matchesHighlight(n: SuperagentNode): boolean {
   return true;
 }
 
+function renderActiveLiveStrip(snap: BoardSnapshot): string {
+  if (!snap.active_runs || snap.active_runs.length === 0) return '';
+  return `
+    <section class="live-banner">
+      ${snap.active_runs
+        .map((act) => {
+          const latest =
+            act.recent_actions && act.recent_actions.length > 0
+              ? act.recent_actions[act.recent_actions.length - 1]
+              : act.live_action || '正在执行…';
+          return `
+            <div class="live-banner-row">
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                <span class="dot dot-gemini"></span>
+                <strong>实时运行: ${escapeHtml(act.id)}</strong>
+                <span class="status-chip">${escapeHtml(act.worker_role)} · ${escapeHtml(act.mandate_id)}</span>
+              </div>
+              <span class="status-chip" data-started-at="${escapeHtml(act.started_at)}">
+                ⏱ ${computeLiveElapsed(act.started_at)} · ${act.event_count || 0} events
+              </span>
+            </div>
+            <div class="live-stream-tail">▸ ${escapeHtml(latest)}</div>
+          `;
+        })
+        .join('')}
+    </section>
+  `;
+}
+
 /**
- * Build the SINGLE UNIFIED VERTICAL TIME-TREE GRAPH across all tasks.
- * Y-axis = chronological time flowing top -> bottom.
- * X-axis = parallel branch columns centered cleanly.
+ * HOMEPAGE: Single Unified Vertical Time-Tree Process Graph
+ * - Y-axis = chronological time flowing top -> bottom
+ * - Each Block displays a 1-sentence goal/work description + concise outcome footer
+ * - Tool calls are mounted directly to the SIDE of each Block as mini-Blocks (hover for full detail)
+ * - Sub-loop closures and Loop deliverable summaries are explicitly called out on the timeline
  */
 function renderVerticalTimeTreeCanvas(snap: BoardSnapshot): string {
+  sideToolLookup.clear();
   const mandatesRaw = [...snap.mandates];
   if (mandatesRaw.length === 0) {
-    return `<div class="graph-viewport" style="display:flex;align-items:center;justify-content:center;color:var(--text-secondary)">暂无进程节点</div>`;
+    return `<div class="graph-viewport" style="display:flex;align-items:center;justify-content:center;color:var(--text-secondary)">暂无实时进程记录</div>`;
   }
 
-  // Chronological order: top (earlier) -> bottom (latest)
   const orderedMandates = state.chronologicalTasks ? [...mandatesRaw].reverse() : mandatesRaw;
 
-  const railW = 62;
-  const blockW = 148;
-  const blockH = 58;
-  const laneGapX = 164;
-  const baseLevelStepY = 86;
-  const toolSubH = 21;
+  const railW = 58;
+  const blockW = 212;
+  const blockH = 88;
+  const sideWireW = 12;
+  const sideBlockW = 90;
+  const sideBlockH = 19;
+  const sideGapY = 3;
+  const unitW = state.showSideTools ? blockW + sideWireW + sideBlockW : blockW;
+  const laneGapX = state.showSideTools ? 330 : 230;
+  const baseLevelStepY = 114;
 
-  // Determine widest parallel branch count across all tasks so everything aligns on one central spine
   const maxBranches = Math.max(
     1,
     ...orderedMandates.map((m) => Math.ceil((m.dag?.max_row || 0) + 1)),
   );
-  const stageW = railW + maxBranches * laneGapX + 20;
+  const stageW = railW + maxBranches * laneGapX + 18;
 
   let cursorY = 14;
   const svgPaths: string[] = [];
@@ -485,32 +604,24 @@ function renderVerticalTimeTreeCanvas(snap: BoardSnapshot): string {
     const taskBranches = Math.ceil((dag.max_row || 0) + 1);
     const xCenterShift = ((maxBranches - taskBranches) * laneGapX) / 2;
 
-    // Subtle compact task header band
-    const bandY = cursorY;
+    // Task header band
     const shortTopic = m.topic_label.replace(/\s*\/\s*runs$/, '');
     htmlItems.push(`
-      <div class="task-band" style="top:${bandY}px">
+      <div class="task-band" style="top:${cursorY}px">
         <span><strong>${escapeHtml(m.mandate_id)}</strong> · ${escapeHtml(shortTopic)}</span>
         <span>${m.nodes.length} 节点 · ${m.total_duration_seconds}s</span>
       </div>
     `);
-    cursorY += 34;
+    cursorY += 35;
 
-    // Group nodes by vertical depth level (`dn.col`) so optional tool sub-blocks expand vertical spacing cleanly
+    // Compute vertical Y positions per DAG depth level (adding room when a level has a sub-loop closure pill)
     const maxLevel = dag.max_col;
     const levelY: number[] = [];
     for (let lvl = 0; lvl <= maxLevel; lvl++) {
       levelY[lvl] = cursorY;
-      let extraToolsH = 0;
-      if (state.showToolBlocks) {
-        const atLvl = dag.nodes.filter((dn) => dn.col === lvl);
-        const maxSubs = Math.max(
-          0,
-          ...atLvl.map((dn) => Math.min(4, (nodesById.get(dn.id)?.substeps || []).length)),
-        );
-        extraToolsH = maxSubs * (toolSubH + 3) + (maxSubs > 0 ? 6 : 0);
-      }
-      cursorY += baseLevelStepY + extraToolsH;
+      const atLvl = dag.nodes.filter((dn) => dn.col === lvl);
+      const hasSubloopNote = atLvl.some((dn) => Boolean(nodesById.get(dn.id)?.subloop_note));
+      cursorY += baseLevelStepY + (hasSubloopNote ? 28 : 0);
     }
 
     const posMap = new Map<
@@ -518,18 +629,17 @@ function renderVerticalTimeTreeCanvas(snap: BoardSnapshot): string {
       { cx: number; topY: number; bottomY: number; wireBottomY: number; leftX: number }
     >();
 
-    // Place blocks & time ticks
     const renderedTickLevels = new Set<number>();
     for (const dn of dag.nodes) {
       const fullNode = nodesById.get(dn.id);
       if (!fullNode) continue;
 
-      const leftX = Math.round(railW + 8 + xCenterShift + dn.row * laneGapX);
+      const leftX = Math.round(railW + 10 + xCenterShift + dn.row * laneGapX);
       const topY = levelY[dn.col];
       const cx = leftX + blockW / 2;
       let wireBottomY = topY + blockH;
 
-      // Left time-axis tick (once per vertical depth level)
+      // Left vertical time-axis tick
       if (!renderedTickLevels.has(dn.col)) {
         renderedTickLevels.add(dn.col);
         const wallShort = (dn.wall_time || '').slice(0, 5) || '—';
@@ -540,7 +650,7 @@ function renderVerticalTimeTreeCanvas(snap: BoardSnapshot): string {
           </div>
         `);
         svgPaths.push(
-          `<line x1="${railW - 4}" y1="${topY + blockH / 2}" x2="${railW + 2}" y2="${topY + blockH / 2}" stroke="rgba(255,255,255,0.18)" stroke-width="1" />`,
+          `<line x1="${railW - 4}" y1="${topY + blockH / 2}" x2="${railW + 2}" y2="${topY + blockH / 2}" stroke="rgba(255,255,255,0.2)" stroke-width="1" />`,
         );
       }
 
@@ -549,10 +659,6 @@ function renderVerticalTimeTreeCanvas(snap: BoardSnapshot): string {
       const hasFilter = Boolean(state.laneFilter || state.skillFilter);
       const dimmed = hasFilter && !matchesHighlight(fullNode);
 
-      const skillsCnt = (fullNode.aitp_skills || []).length;
-      const toolsCnt = (fullNode.substeps || []).length;
-      const filesCnt = new Set([...(fullNode.changed_files || []), ...(fullNode.target_files || [])]).size;
-      const findingsCnt = (fullNode.findings || []).length;
       const durLabel =
         fullNode.status === 'working'
           ? `⏱ ${computeLiveElapsed(fullNode.started_at)}`
@@ -560,6 +666,11 @@ function renderVerticalTimeTreeCanvas(snap: BoardSnapshot): string {
             ? `${Math.round(fullNode.duration_seconds)}s`
             : '';
 
+      const goalText = fullNode.goal_line || fullNode.mandate_summary || fullNode.worker_role;
+      const outcomeText = fullNode.outcome_line || '';
+      const outCls = outcomeToneClass(fullNode);
+
+      // 1) Main Process Node Block (1-sentence work/goal + concise outcome bar)
       htmlItems.push(`
         <div
           class="graph-block lane-${escapeHtml(fullNode.lane)} st-${escapeHtml(fullNode.status)} ${isSel ? 'selected' : ''} ${dimmed ? 'dimmed' : ''}"
@@ -568,47 +679,89 @@ function renderVerticalTimeTreeCanvas(snap: BoardSnapshot): string {
           data-hover-node="${escapeHtml(nKey)}"
         >
           <div class="blk-row1">
-            <span class="blk-id">${escapeHtml(fullNode.id)}</span>
-            <span class="blk-status-dot bsd-${escapeHtml(fullNode.status)}"></span>
+            <div class="blk-head-left">
+              <span class="blk-id">${escapeHtml(fullNode.id)}</span>
+              <span class="blk-role-tag">${escapeHtml(shortBlockLabel(fullNode))}</span>
+            </div>
+            <div class="blk-head-right">
+              <span class="blk-dur" ${fullNode.status === 'working' ? `data-started-at="${escapeHtml(fullNode.started_at)}"` : ''}>${escapeHtml(durLabel)}</span>
+              <span class="blk-status-dot bsd-${escapeHtml(fullNode.status)}"></span>
+            </div>
           </div>
-          <div class="blk-row2">
-            <span class="blk-role-short">${escapeHtml(shortBlockLabel(fullNode))}</span>
-            <span class="blk-dur" ${fullNode.status === 'working' ? `data-started-at="${escapeHtml(fullNode.started_at)}"` : ''}>${escapeHtml(durLabel)}</span>
-          </div>
-          <div class="blk-row3">
-            ${skillsCnt > 0 ? `<span class="micro-tag mt-skill">🧭${skillsCnt}</span>` : ''}
-            ${toolsCnt > 0 ? `<span class="micro-tag mt-tool">🛠️${toolsCnt}</span>` : ''}
-            ${filesCnt > 0 ? `<span class="micro-tag">📄${filesCnt}</span>` : ''}
-            ${findingsCnt > 0 ? `<span class="micro-tag mt-warn">⚠${findingsCnt}</span>` : ''}
-          </div>
+          <div class="blk-goal">${escapeHtml(goalText)}</div>
+          ${
+            outcomeText
+              ? `<div class="blk-outcome ${outCls}">✦ ${escapeHtml(outcomeText)}</div>`
+              : `<div class="blk-outcome">✦ ${escapeHtml(fullNode.status)}</div>`
+          }
         </div>
       `);
 
-      // Optional compact tool-call satellite mini-blocks directly beneath the node
-      if (state.showToolBlocks && fullNode.substeps && fullNode.substeps.length > 0) {
-        const previewSubs = fullNode.substeps.slice(0, 4);
-        previewSubs.forEach((st, sIdx) => {
-          const sy = topY + blockH + 4 + sIdx * (toolSubH + 3);
-          const shortTitle = st.title
-            .replace(/^调度工具:\s*/, '')
-            .replace(/^AITP 调用:\s*/, '')
-            .slice(0, 22);
+      // 2) Side-Mounted Mini Tool Blocks (wired horizontally to the right flank of the Main Block)
+      const sideTools = (fullNode.side_tools || []).slice(0, 4);
+      if (state.showSideTools && sideTools.length > 0) {
+        const totalStackH = sideTools.length * sideBlockH + (sideTools.length - 1) * sideGapY;
+        const startSideY = Math.round(topY + (blockH - totalStackH) / 2);
+        const anchorX = leftX + blockW;
+        const anchorY = Math.round(topY + blockH / 2);
+        const busX = anchorX + 6;
+        const sideLeftX = anchorX + sideWireW;
+
+        const midYs: number[] = [];
+        sideTools.forEach((st, idx) => {
+          const sy = startSideY + idx * (sideBlockH + sideGapY);
+          const midY = Math.round(sy + sideBlockH / 2);
+          midYs.push(midY);
+
+          const stKey = `${nKey}::st::${idx}`;
+          sideToolLookup.set(stKey, { node: fullNode, tool: st });
+
+          const kindCls =
+            st.status === 'fail' || st.status === 'warn'
+              ? `sk-${st.status}`
+              : `sk-${st.kind}`;
+
           htmlItems.push(`
             <div
-              class="tool-subblock ${dimmed ? 'dimmed' : ''}"
-              style="left:${leftX + 5}px;top:${sy}px;width:${blockW - 10}px;height:${toolSubH}px"
-              data-node-key="${escapeHtml(nKey)}"
-              data-hover-tip="${escapeHtml(`${st.icon} ${st.title}`)}"
+              class="side-tool-block ${escapeHtml(kindCls)} ${dimmed ? 'dimmed' : ''}"
+              style="left:${sideLeftX}px;top:${sy}px;width:${sideBlockW}px;height:${sideBlockH}px"
+              data-side-tool-key="${escapeHtml(stKey)}"
             >
               <span>${escapeHtml(st.icon)}</span>
-              <span>${escapeHtml(shortTitle)}</span>
+              <span class="side-tool-label">${escapeHtml(st.label)}</span>
             </div>
           `);
-          wireBottomY = sy + toolSubH;
         });
+
+        if (midYs.length === 1) {
+          svgPaths.push(
+            `<path class="side-wire" d="M ${anchorX} ${anchorY} L ${busX} ${anchorY} L ${busX} ${midYs[0]} L ${sideLeftX} ${midYs[0]}" />`,
+          );
+        } else if (midYs.length > 1) {
+          const ticks = midYs.map((my) => `M ${busX} ${my} L ${sideLeftX} ${my}`).join(' ');
+          svgPaths.push(
+            `<path class="side-wire" d="M ${anchorX} ${anchorY} L ${busX} ${anchorY} M ${busX} ${midYs[0]} L ${busX} ${midYs[midYs.length - 1]} ${ticks}" />`,
+          );
+        }
+      }
+
+      // 3) Sub-Loop Closure Callout Pill (when a small repair/revision sub-loop finishes on this node)
+      if (fullNode.subloop_note) {
+        const pillY = topY + blockH + 5;
+        htmlItems.push(`
+          <div
+            class="subloop-pill ${dimmed ? 'dimmed' : ''}"
+            style="left:${leftX}px;top:${pillY}px;width:${unitW}px;height:22px"
+            data-node-key="${escapeHtml(nKey)}"
+            data-hover-tip="${escapeHtml(fullNode.subloop_note)}"
+          >
+            ${escapeHtml(fullNode.subloop_note)}
+          </div>
+        `);
         svgPaths.push(
-          `<line x1="${cx}" y1="${topY + blockH}" x2="${cx}" y2="${wireBottomY}" stroke="rgba(167,139,250,0.3)" stroke-width="1.2" stroke-dasharray="2 2" />`,
+          `<line x1="${cx}" y1="${topY + blockH}" x2="${cx}" y2="${pillY}" stroke="rgba(52,211,153,0.45)" stroke-width="1.3" />`,
         );
+        wireBottomY = pillY + 22;
       }
 
       posMap.set(dn.id, {
@@ -620,17 +773,17 @@ function renderVerticalTimeTreeCanvas(snap: BoardSnapshot): string {
       });
     }
 
-    // Inter-task vertical timeline continuation wire from previous task's closing node to this task's root
+    // Inter-task timeline continuation wire from previous Mandate's Loop Summary Card to this Mandate's root
     const firstRoot = dag.nodes.find((d) => d.col === 0);
     if (prevExitPoint && firstRoot && posMap.has(firstRoot.id)) {
       const dst = posMap.get(firstRoot.id)!;
       const midY = (prevExitPoint.y + dst.topY) / 2;
       svgPaths.push(
-        `<path d="M ${prevExitPoint.x} ${prevExitPoint.y} C ${prevExitPoint.x} ${midY}, ${dst.cx} ${midY}, ${dst.cx} ${dst.topY}" fill="none" stroke="rgba(255,255,255,0.13)" stroke-width="1.3" stroke-dasharray="4 4" />`,
+        `<path d="M ${prevExitPoint.x} ${prevExitPoint.y} C ${prevExitPoint.x} ${midY}, ${dst.cx} ${midY}, ${dst.cx} ${dst.topY}" fill="none" stroke="rgba(255,255,255,0.14)" stroke-width="1.3" stroke-dasharray="4 4" />`,
       );
     }
 
-    // Intra-task vertical Fork / Gate / Repair / Merge Bézier wires
+    // Intra-task causal Fork / Gate / Repair / Merge wires
     for (const edge of dag.edges) {
       const src = posMap.get(edge.from);
       const dst = posMap.get(edge.to);
@@ -640,7 +793,7 @@ function renderVerticalTimeTreeCanvas(snap: BoardSnapshot): string {
       const y1 = src.wireBottomY;
       const x2 = dst.cx;
       const y2 = dst.topY;
-      const dy = Math.max(18, (y2 - y1) * 0.52);
+      const dy = Math.max(16, (y2 - y1) * 0.52);
       const d = `M ${x1} ${y1} C ${x1} ${y1 + dy}, ${x2} ${y2 - dy}, ${x2} ${y2}`;
 
       const isFork = Math.abs(x1 - x2) > 4 && edge.kind === 'dispatch';
@@ -655,12 +808,12 @@ function renderVerticalTimeTreeCanvas(snap: BoardSnapshot): string {
 
       const arrowFill =
         edge.kind === 'repair'
-          ? 'rgba(234,179,8,0.8)'
+          ? 'rgba(234,179,8,0.85)'
           : edge.kind === 'merge'
-            ? 'rgba(52,211,153,0.75)'
+            ? 'rgba(52,211,153,0.78)'
             : isFork
-              ? 'rgba(56,189,248,0.7)'
-              : 'rgba(161,161,176,0.6)';
+              ? 'rgba(56,189,248,0.72)'
+              : 'rgba(161,161,176,0.62)';
 
       svgPaths.push(`
         <path class="${cls}" d="${d}" />
@@ -668,21 +821,69 @@ function renderVerticalTimeTreeCanvas(snap: BoardSnapshot): string {
       `);
     }
 
+    // 4) Loop Closure & Deliverable Outcome Summary Card at the bottom of each Mandate
     const lastNode = dag.nodes.reduce((best, cur) => (cur.col >= best.col ? cur : best), dag.nodes[0]);
-    if (lastNode && posMap.has(lastNode.id)) {
-      const p = posMap.get(lastNode.id)!;
-      prevExitPoint = { x: p.cx, y: p.wireBottomY };
-    }
+    const lastPos = lastNode ? posMap.get(lastNode.id) : null;
+    const ls = m.loop_summary;
 
-    cursorY += 16;
+    if (ls && lastPos) {
+      const cardY = cursorY - 6;
+      const cardW = Math.min(
+        stageW - railW - 22,
+        Math.max(unitW, taskBranches * laneGapX - 18),
+      );
+      const cardLeftX = Math.round(railW + 10 + xCenterShift);
+      const cardCenterX = Math.min(cardLeftX + cardW - 18, Math.max(cardLeftX + 18, lastPos.cx));
+      const hasFiles = ls.deliverables && ls.deliverables.length > 0;
+      const cardH = hasFiles ? 96 : 72;
+
+      svgPaths.push(`
+        <line x1="${lastPos.cx}" y1="${lastPos.wireBottomY}" x2="${cardCenterX}" y2="${cardY}" stroke="rgba(52,211,153,0.5)" stroke-width="1.7" />
+        <polygon points="${cardCenterX},${cardY} ${cardCenterX - 3.5},${cardY - 5.5} ${cardCenterX + 3.5},${cardY - 5.5}" fill="rgba(52,211,153,0.75)" />
+      `);
+
+      htmlItems.push(`
+        <div
+          class="loop-summary-card ls-${escapeHtml(ls.status)}"
+          style="left:${cardLeftX}px;top:${cardY}px;width:${cardW}px;min-height:${cardH}px"
+          data-hover-tip="${escapeHtml(`${ls.title}\n\n${ls.conclusion}${hasFiles ? `\n\n产出文件: ${ls.deliverables.join(', ')}` : ''}`)}"
+        >
+          <div class="loop-head">
+            <span class="loop-title">${escapeHtml(ls.title)}</span>
+            <div class="loop-tags">
+              ${(ls.loops_completed || []).map((tg) => `<span class="loop-tag">${escapeHtml(tg)}</span>`).join('')}
+            </div>
+          </div>
+          <div class="loop-conclusion">${escapeHtml(ls.conclusion)}</div>
+          ${
+            hasFiles
+              ? `<div class="loop-deliverables">
+                  <span>📦 成果产出:</span>
+                  ${ls.deliverables
+                    .map(
+                      (f) =>
+                        `<span class="file-pill" data-open-file="${escapeHtml(f)}" data-file-cwd="${escapeHtml(m.cwd)}">📄 ${escapeHtml(f)}</span>`,
+                    )
+                    .join('')}
+                </div>`
+              : ''
+          }
+        </div>
+      `);
+
+      prevExitPoint = { x: cardCenterX, y: cardY + cardH + 4 };
+      cursorY = cardY + cardH + 24;
+    } else if (lastPos) {
+      prevExitPoint = { x: lastPos.cx, y: lastPos.wireBottomY };
+      cursorY += 16;
+    }
   });
 
-  const stageH = Math.max(440, cursorY + 20);
+  const stageH = Math.max(480, cursorY + 18);
 
-  // Continuous left vertical time axis rail
   svgPaths.unshift(
     `<line class="time-rail-line" x1="${railW}" y1="12" x2="${railW}" y2="${stageH - 12}" />`,
-    `<polygon points="${railW},${stageH - 8} ${railW - 3.5},${stageH - 15} ${railW + 3.5},${stageH - 15}" fill="rgba(255,255,255,0.2)" />`,
+    `<polygon points="${railW},${stageH - 8} ${railW - 3.5},${stageH - 15} ${railW + 3.5},${stageH - 15}" fill="rgba(255,255,255,0.22)" />`,
   );
 
   return `
@@ -699,12 +900,6 @@ function renderVerticalTimeTreeCanvas(snap: BoardSnapshot): string {
 
 function buildNodeHoverHtml(n: SuperagentNode): string {
   const tools = (n.substeps || []).slice(0, 5);
-  const summary =
-    n.live_action ||
-    n.review_summary ||
-    n.mandate_summary ||
-    (n.response_preview ? n.response_preview.split('\n').slice(0, 2).join(' ') : '');
-
   return `
     <div class="hc-head">
       <div>
@@ -716,21 +911,227 @@ function buildNodeHoverHtml(n: SuperagentNode): string {
     <div style="font-size:10.5px;color:var(--text-tertiary);font-family:var(--mono)">
       🕒 ${escapeHtml(n.wall_time || '—')} (${escapeHtml(formatOffset(n.offset_seconds))}) · ⏱ ${n.duration_seconds || 0}s · 模型: ${escapeHtml(n.worker_model)}
     </div>
+    ${n.goal_line ? `<div class="hc-summary"><strong style="color:var(--text-primary)">目标:</strong> ${escapeHtml(n.goal_line)}</div>` : ''}
+    ${n.outcome_line ? `<div class="hc-summary"><strong style="color:var(--ok)">结论/产出:</strong> ${escapeHtml(n.outcome_line)}</div>` : ''}
     ${
       n.aitp_skills && n.aitp_skills.length > 0
         ? `<div style="font-size:10.5px;color:var(--gemini);font-family:var(--mono)">🧭 AITP: ${escapeHtml(n.aitp_skills.join(', '))}</div>`
         : ''
     }
-    ${summary ? `<div class="hc-summary">${escapeHtml(summary)}</div>` : ''}
     ${
       tools.length > 0
-        ? `<div class="hc-tools">
-            ${tools.map((t) => `<div>${escapeHtml(t.icon)} ${escapeHtml(t.title.slice(0, 56))}</div>`).join('')}
-            ${(n.substeps || []).length > 5 ? `<div style="color:var(--text-tertiary)">…共 ${(n.substeps || []).length} 项工具/步骤</div>` : ''}
-          </div>`
+        ? `<div class="hc-tools">${tools.map((t) => `<div>${escapeHtml(t.icon)} ${escapeHtml(t.title.slice(0, 62))}</div>`).join('')}${(n.substeps || []).length > 5 ? `<div style="color:var(--text-tertiary)">…共 ${(n.substeps || []).length} 项工具/步骤</div>` : ''}</div>`
         : ''
     }
-    <div class="hc-hint">点击查看完整详情 / 打开文件</div>
+    <div class="hc-hint">点击节点查看完整详情 / 原始日志</div>
+  `;
+}
+
+function buildSideToolHoverHtml(n: SuperagentNode, tool: SideToolBlock): string {
+  return `
+    <div class="hc-head">
+      <div>
+        <span>${escapeHtml(tool.icon)}</span>
+        <strong style="margin-left:4px">${escapeHtml(tool.detail_title)}</strong>
+      </div>
+      <span class="status-chip">${escapeHtml(n.id)}</span>
+    </div>
+    <div class="hc-tools">${(tool.detail_lines || []).map((ln) => `<div>${escapeHtml(ln)}</div>`).join('')}</div>
+    <div class="hc-hint">${tool.open_file ? `点击直接打开 ${escapeHtml(tool.open_file)}` : '点击打开所属节点完整日志'}</div>
+  `;
+}
+
+/* =========================================================================
+   RESTORED DETAIL TABS (Division Matrix, AITP Monitor, Event Ledger)
+   ========================================================================= */
+
+function renderDivisionTab(snap: BoardSnapshot): string {
+  const cs = snap.collab_summary;
+  return `
+    <section class="panel-box">
+      <div class="baton-box">
+        <div><strong>当前接力状态:</strong> ${escapeHtml(cs.baton_owner)}</div>
+        <div style="color:var(--text-secondary)"><strong>下一步交接:</strong> ${escapeHtml(cs.next_handoff)}</div>
+      </div>
+
+      <div class="panel-head">
+        <div class="panel-title">⚡ 异构多 Agent 5 角色分工状态矩阵</div>
+        <div class="panel-sub">
+          总耗时 ${cs.total_duration_seconds}s · Token ${formatTokens(cs.total_tokens)} · 越权拦截 ${cs.authority_violations_count === 0 ? '0 (CLEAN)' : `${cs.authority_violations_count} 告警`}
+        </div>
+      </div>
+
+      <div class="split-wrap">
+        <div class="split-bar">
+          <div class="split-seg-gemini" style="width:${cs.gemini_pct || 0}%"></div>
+          <div class="split-seg-codex" style="width:${cs.codex_pct || 0}%"></div>
+          <div class="split-seg-verify" style="width:${cs.verify_pct || 0}%"></div>
+        </div>
+        <div class="split-legend">
+          <span><strong style="color:var(--gemini)">● Gemini 主控/理论:</strong> ${cs.gemini_runs || 0} 步 (${cs.gemini_pct || 0}%)</span>
+          <span><strong style="color:var(--codex)">● Codex 计算/证明:</strong> ${cs.codex_compute_runs || 0} 步 (${cs.codex_pct || 0}%)</span>
+          <span><strong style="color:var(--ok)">● 零LLM门控 + 独立盲审:</strong> ${cs.verify_and_gate_runs || 0} 步 (${cs.verify_pct || 0}%)</span>
+        </div>
+      </div>
+
+      <div class="division-grid">
+        ${snap.roster
+          .map(
+            (r) => `
+            <div class="role-card ${r.state === 'working' ? 'working' : ''}" data-jump-lane="${escapeHtml(r.lane)}">
+              <div class="role-top">
+                <span class="role-name">${escapeHtml(r.title)}</span>
+                <span class="badge badge-${escapeHtml(r.state)}">${r.state === 'working' ? `运行中 (${r.active_count})` : r.state === 'ready' ? '已执行' : '待命'}</span>
+              </div>
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap">
+                <span class="engine-tag ${engineBadgeClass(r.engine)}">${escapeHtml(r.engine)}</span>
+                <span class="role-authority">${escapeHtml(r.authority)}</span>
+              </div>
+              <div class="role-charter">${escapeHtml(r.charter)}</div>
+              <div class="role-live">${escapeHtml(r.live_activity ? `最近: ${r.live_activity}` : '尚无该角色执行记录')}</div>
+              ${
+                r.owned_files && r.owned_files.length > 0
+                  ? `<div class="file-pills">${r.owned_files.slice(0, 3).map((f) => `<span class="status-chip">📄 ${escapeHtml(f)}</span>`).join('')}</div>`
+                  : ''
+              }
+              <div class="role-foot">
+                <span>累计 ${r.total_runs} 次 (✓${r.pass_count}${r.fail_count ? ` / ⚠${r.fail_count}` : ''})</span>
+                <span>交接 → ${escapeHtml(r.handoff_to)}</span>
+              </div>
+            </div>
+          `,
+          )
+          .join('')}
+      </div>
+    </section>
+  `;
+}
+
+function renderAitpTab(snap: BoardSnapshot): string {
+  const aitp = snap.aitp;
+  if (!aitp) return '';
+  return `
+    <section class="panel-box">
+      <div class="panel-head">
+        <div class="panel-title">🧭 AITP 科研循环 & Skill 调用监控</div>
+        <div class="panel-sub">
+          已安装 ${aitp.installed_count} 个 Skill · 已激活 ${aitp.invoked_unique_count} 类 · 累计挂载 ${aitp.total_skill_invocations} 次
+        </div>
+      </div>
+
+      <div>
+        <div class="section-label">AITP 5 阶段研究闭环进度（稳态柔和配色）</div>
+        <div class="cycle-track">
+          ${(aitp.cycle_stages || [])
+            .map(
+              (st) => `
+              <div class="cycle-step st-${escapeHtml(st.state)}">
+                <div class="cycle-step-title">${escapeHtml(st.title)}</div>
+                <div class="cycle-step-meta">
+                  <span class="badge badge-${escapeHtml(st.state)}">${st.state === 'working' ? '进行中' : st.state === 'done' ? '已完成' : st.state === 'attention' ? '待修订' : '待触发'}</span>
+                  <span>${st.count} 步${st.latest_id ? ` · ${escapeHtml(st.latest_id)}` : ''}</span>
+                </div>
+              </div>
+            `,
+            )
+            .join('')}
+        </div>
+      </div>
+
+      <div>
+        <div class="section-label">AITP 核心与扩展 Skill 调用明细（点击跳转进程树高亮对应节点）</div>
+        <div class="skills-grid">
+          ${(aitp.skills || [])
+            .map(
+              (sk) => `
+              <div class="skill-chip ${sk.call_count > 0 ? 'used' : ''} ${state.skillFilter === sk.name ? 'selected-skill' : ''}" data-jump-skill="${escapeHtml(sk.name)}" data-hover-tip="${escapeHtml(`${sk.name} (${sk.label})\n${sk.purpose}`)}">
+                <div class="skill-top">
+                  <span class="skill-id">${escapeHtml(sk.name)}</span>
+                  <span class="skill-count">${sk.active_now ? '运行中' : sk.call_count > 0 ? `×${sk.call_count}` : '待命'}</span>
+                </div>
+                <div style="font-size:10.8px;color:var(--text-secondary)">${escapeHtml(sk.label)}</div>
+                <div style="font-size:9.8px;color:var(--text-tertiary);font-family:var(--mono)">${sk.last_step_id ? `最近节点: ${escapeHtml(sk.last_step_id)}` : '尚未触发'}</div>
+              </div>
+            `,
+            )
+            .join('')}
+        </div>
+      </div>
+
+      ${
+        aitp.backbones && aitp.backbones.length > 0
+          ? `<div>
+              <div class="section-label">课题主笔记 (research.md) 状态检查</div>
+              <div class="backbone-list">
+                ${aitp.backbones
+                  .map(
+                    (b) => `
+                    <div class="backbone-card">
+                      <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
+                        <strong>${escapeHtml(b.topic)}</strong>
+                        <button data-open-research="${escapeHtml(b.cwd)}">打开 research.md</button>
+                      </div>
+                      <div style="font-size:11px;color:var(--text-secondary)">${escapeHtml(b.title)}</div>
+                      <div style="display:flex;align-items:center;justify-content:space-between;font-family:var(--mono);font-size:10px;color:var(--text-tertiary)">
+                        <span>${b.line_count} 行 · Mandate: ${escapeHtml(b.mandates.join(', ') || '—')}</span>
+                        <span style="color:${b.has_verified_chain ? 'var(--ok)' : 'var(--text-tertiary)'}">${b.has_verified_chain ? '✓ 含验证回溯链' : '进行中'}</span>
+                      </div>
+                    </div>
+                  `,
+                  )
+                  .join('')}
+              </div>
+            </div>`
+          : ''
+      }
+    </section>
+  `;
+}
+
+function renderLedgerTab(snap: BoardSnapshot): string {
+  const items =
+    snap.timeline && snap.timeline.length > 0
+      ? snap.timeline
+      : snap.mandates.flatMap((m) => m.nodes);
+
+  return `
+    <section class="panel-box">
+      <div class="panel-head">
+        <div class="panel-title">📋 全链路事件与产出台账</div>
+        <div class="panel-sub">共 ${items.length} 条节点记录（点击任意记录打开详情抽屉）</div>
+      </div>
+
+      <div class="ledger-list">
+        ${items
+          .map((n) => {
+            const nKey = nodeKey(n);
+            const shortTopic = n.topic_label.replace(/\s*\/\s*runs$/, '');
+            return `
+              <div class="ledger-row" data-node-key="${escapeHtml(nKey)}">
+                <div class="ledger-top">
+                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                    <strong style="font-family:var(--mono);color:var(--accent)">${escapeHtml(n.id)}</strong>
+                    <span class="badge badge-${escapeHtml(n.status)}">${escapeHtml(n.status.replace(/_/g, ' '))}</span>
+                    <strong>${escapeHtml(n.worker_role)}</strong>
+                    <span class="status-chip">${escapeHtml(n.mandate_id)} · ${escapeHtml(shortTopic)}</span>
+                  </div>
+                  <span style="font-family:var(--mono);font-size:10px;color:var(--text-tertiary)">
+                    ${escapeHtml(n.wall_time || '—')} · ${n.duration_seconds || 0}s
+                  </span>
+                </div>
+                ${n.goal_line ? `<div style="font-size:11.5px;color:var(--text-primary)"><strong>目标:</strong> ${escapeHtml(n.goal_line)}</div>` : ''}
+                ${n.outcome_line ? `<div style="font-size:11px;color:var(--text-secondary)"><strong>产出/结论:</strong> ${escapeHtml(n.outcome_line)}</div>` : ''}
+                <div style="display:flex;flex-wrap:wrap;gap:5px;margin-top:2px">
+                  ${(n.side_tools || [])
+                    .map((st) => `<span class="status-chip">${escapeHtml(st.icon)} ${escapeHtml(st.label)}</span>`)
+                    .join('')}
+                </div>
+              </div>
+            `;
+          })
+          .join('')}
+      </div>
+    </section>
   `;
 }
 
@@ -769,6 +1170,15 @@ function renderClickDrawer(node: SuperagentNode): string {
           </div>
         </div>
 
+        ${
+          node.goal_line || node.outcome_line
+            ? `<div style="background:var(--bg-tertiary);border-radius:8px;padding:8px 10px;display:flex;flex-direction:column;gap:4px;font-size:11.5px">
+                ${node.goal_line ? `<div><strong>🎯 工作目标:</strong> ${escapeHtml(node.goal_line)}</div>` : ''}
+                ${node.outcome_line ? `<div style="color:var(--ok)"><strong>✦ 成果/结论:</strong> ${escapeHtml(node.outcome_line)}</div>` : ''}
+              </div>`
+            : ''
+        }
+
         <div class="meta-grid">
           <div>时间: <strong>${escapeHtml(node.wall_time || '—')} (${escapeHtml(formatOffset(node.offset_seconds))})</strong></div>
           <div>模型: <strong>${escapeHtml(node.worker_model)}</strong></div>
@@ -786,7 +1196,7 @@ function renderClickDrawer(node: SuperagentNode): string {
                   ${files
                     .map(
                       (f) =>
-                        `<span class="file-pill" data-open-file="${escapeHtml(f)}" data-file-cwd="${escapeHtml(node.cwd)}">${escapeHtml(f)}</span>`,
+                        `<span class="file-pill" data-open-file="${escapeHtml(f)}" data-file-cwd="${escapeHtml(node.cwd)}">📄 ${escapeHtml(f)}</span>`,
                     )
                     .join('')}
                 </div>
@@ -823,16 +1233,32 @@ function renderClickDrawer(node: SuperagentNode): string {
                     : ''
                 }
               </div>`
-            : node.response_preview
+            : node.kind === 'fast_path_gate' && node.checks.length > 0
               ? `<div>
-                  <div class="section-label">执行摘要</div>
-                  <div class="code-box">${escapeHtml(node.response_preview)}</div>
+                  <div class="section-label">零 LLM 确定性校验明细 (${node.checks.length})</div>
+                  ${node.checks
+                    .map(
+                      (c) => `<div class="finding-card" style="border-left-color:${c.passed ? 'var(--ok)' : 'var(--err)'};margin-bottom:5px">
+                        <div style="display:flex;justify-content:space-between">
+                          <strong>${escapeHtml(c.name)}</strong>
+                          <span class="badge badge-${c.passed ? 'pass' : 'fail'}">${c.passed ? 'PASS' : `EXIT ${c.exit_code}`} · ${c.duration_seconds}s</span>
+                        </div>
+                        <code style="font-size:10.5px;color:var(--text-secondary)">$ ${escapeHtml(c.command)}</code>
+                        ${c.output_tail ? `<div class="code-box">${escapeHtml(c.output_tail)}</div>` : ''}
+                      </div>`,
+                    )
+                    .join('')}
                 </div>`
-              : ''
+              : node.response_preview
+                ? `<div>
+                    <div class="section-label">执行摘要</div>
+                    <div class="code-box">${escapeHtml(node.response_preview)}</div>
+                  </div>`
+                : ''
         }
 
         <div>
-          <div class="section-label">读取原始文件</div>
+          <div class="section-label">读取原始落盘文件</div>
           <div style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:6px">
             ${(['response.md', 'prompt.md', 'summary.json', 'events.jsonl', ...state.artifactFiles] as string[])
               .filter((v, idx, arr) => arr.indexOf(v) === idx)
@@ -871,6 +1297,65 @@ function positionHoverCard(cardEl: HTMLElement, clientX: number, clientY: number
   cardEl.style.top = `${top}px`;
 }
 
+function renderHomepageLegend(snap: BoardSnapshot): string {
+  const activeSkills = (snap.aitp?.skills || []).filter((s) => s.call_count > 0 || s.active_now);
+  const idleSkillsCount = Math.max(0, (snap.aitp?.skills || []).length - activeSkills.length);
+
+  return `
+    <div class="legend-strip">
+      <div class="legend-group">
+        ${snap.roster
+          .map((r) => {
+            const dotCls =
+              r.lane === 'router' || r.lane === 'gemini_worker'
+                ? 'dot-gemini'
+                : r.lane === 'fast_path'
+                  ? 'dot-det'
+                  : 'dot-codex';
+            const shortRole =
+              r.lane === 'router'
+                ? 'Router'
+                : r.lane === 'gemini_worker'
+                  ? 'Gemini理论'
+                  : r.lane === 'codex_worker'
+                    ? 'Codex计算'
+                    : r.lane === 'fast_path'
+                      ? '0-LLM门控'
+                      : 'Codex盲审';
+            const tip = `${r.title} [${r.engine}]\n权限: ${r.authority}\n职责: ${r.charter}\n累计: ${r.total_runs} 次 (通过 ${r.pass_count})${r.live_activity ? `\n最近: ${r.live_activity}` : ''}`;
+            return `<span class="mini-pill ${r.total_runs > 0 ? 'has-calls' : ''} ${state.laneFilter === r.lane ? 'selected' : ''}" data-lane="${escapeHtml(r.lane)}" data-hover-tip="${escapeHtml(tip)}"><span class="dot ${dotCls}"></span>${escapeHtml(shortRole)} ${r.total_runs}</span>`;
+          })
+          .join('')}
+      </div>
+
+      <div class="legend-group">
+        ${activeSkills
+          .map((sk) => {
+            const tip = `AITP Skill: ${sk.name} (${sk.label})\n用途: ${sk.purpose}\n累计调用: ${sk.call_count} 次 · 最近节点: ${sk.last_step_id || '—'}`;
+            return `<span class="mini-pill has-calls ${state.skillFilter === sk.name ? 'selected' : ''}" data-skill="${escapeHtml(sk.name)}" data-hover-tip="${escapeHtml(tip)}">🧭${escapeHtml(shortSkillName(sk.name))}×${sk.call_count}</span>`;
+          })
+          .join('')}
+        ${
+          idleSkillsCount > 0
+            ? `<span class="mini-pill" data-hover-tip="${escapeHtml(
+                `其余 ${idleSkillsCount} 个已安装 AITP Skill 待命中:\n` +
+                  (snap.aitp?.skills || [])
+                    .filter((s) => s.call_count === 0)
+                    .map((s) => `• ${s.name}: ${s.label}`)
+                    .join('\n'),
+              )}">+${idleSkillsCount} 待命</span>`
+            : ''
+        }
+        ${
+          state.laneFilter || state.skillFilter
+            ? `<span class="mini-pill selected" id="clear-filter-btn">✕ 清除筛选</span>`
+            : ''
+        }
+      </div>
+    </div>
+  `;
+}
+
 function render() {
   const rootEl = document.getElementById('app');
   if (!rootEl) return;
@@ -882,8 +1367,6 @@ function render() {
   }
 
   const drawerNode = state.drawerNodeKey ? nodeLookup.get(state.drawerNodeKey) || null : null;
-  const activeSkills = (snap.aitp?.skills || []).filter((s) => s.call_count > 0 || s.active_now);
-  const idleSkillsCount = Math.max(0, (snap.aitp?.skills || []).length - activeSkills.length);
 
   rootEl.innerHTML = `
     <div class="app-shell">
@@ -892,14 +1375,12 @@ function render() {
           <span class="brand-dot ${snap.active_count > 0 ? 'working' : ''}"></span>
           <span class="brand-title">反重力 Superagent</span>
           <span class="status-chip">
-            ${snap.active_count > 0 ? `运行中 (${snap.active_count})` : `${snap.mandates.length} 任务 · ${snap.total_nodes} 节点`}
+            ${snap.active_count > 0 ? `实时运行中 (${snap.active_count})` : `${snap.mandates.length} 任务 · ${snap.total_nodes} 节点`}
           </span>
         </div>
         <div class="controls">
-          <button class="${state.showToolBlocks ? 'active-toggle' : ''}" id="toggle-tools-btn" title="在树上展开/收起工具调用子块">🔧 工具块</button>
-          <button id="toggle-order-btn" title="切换纵向时间顺序">${state.chronologicalTasks ? '↓ 时间正序' : '↑ 最新置顶'}</button>
           <select id="root-select" title="课题筛选">
-            <option value="ALL" ${state.selectedRoot === 'ALL' ? 'selected' : ''}>全部 (${snap.roots.length})</option>
+            <option value="ALL" ${state.selectedRoot === 'ALL' ? 'selected' : ''}>全部课题 (${snap.roots.length})</option>
             ${snap.roots
               .map(
                 (r) =>
@@ -907,63 +1388,38 @@ function render() {
               )
               .join('')}
           </select>
-          <button id="refresh-btn" title="刷新">↻</button>
+          <button id="refresh-btn" title="刷新快照">↻</button>
         </div>
       </header>
 
-      <div class="legend-strip">
-        <div class="legend-group">
-          ${snap.roster
-            .map((r) => {
-              const dotCls =
-                r.lane === 'router' || r.lane === 'gemini_worker'
-                  ? 'dot-gemini'
-                  : r.lane === 'fast_path'
-                    ? 'dot-det'
-                    : 'dot-codex';
-              const shortRole =
-                r.lane === 'router'
-                  ? 'Router'
-                  : r.lane === 'gemini_worker'
-                    ? 'Gemini理论'
-                    : r.lane === 'codex_worker'
-                      ? 'Codex计算'
-                      : r.lane === 'fast_path'
-                        ? '0-LLM门控'
-                        : 'Codex盲审';
-              const tip = `${r.title} [${r.engine}]\n权限: ${r.authority}\n职责: ${r.charter}\n累计: ${r.total_runs} 次 (通过 ${r.pass_count})${r.live_activity ? `\n最近: ${r.live_activity}` : ''}`;
-              return `<span class="mini-pill ${r.total_runs > 0 ? 'has-calls' : ''} ${state.laneFilter === r.lane ? 'selected' : ''}" data-lane="${escapeHtml(r.lane)}" data-hover-tip="${escapeHtml(tip)}"><span class="dot ${dotCls}"></span>${escapeHtml(shortRole)} ${r.total_runs}</span>`;
-            })
-            .join('')}
+      <nav class="tabs-bar">
+        <div class="tab-group">
+          <button class="tab-btn ${state.activeTab === 'tree' ? 'active' : ''}" data-tab="tree">🌲 实时进程 (主页)</button>
+          <button class="tab-btn ${state.activeTab === 'division' ? 'active' : ''}" data-tab="division">⚡ 分工矩阵 (5)</button>
+          <button class="tab-btn ${state.activeTab === 'aitp' ? 'active' : ''}" data-tab="aitp">🧭 AITP 监控 (${snap.aitp?.invoked_unique_count || 0}/${snap.aitp?.installed_count || 11})</button>
+          <button class="tab-btn ${state.activeTab === 'ledger' ? 'active' : ''}" data-tab="ledger">📋 事件台账 (${snap.total_nodes})</button>
         </div>
+        ${
+          state.activeTab === 'tree'
+            ? `<div class="controls">
+                <button class="${state.showSideTools ? 'active-toggle' : ''}" id="toggle-tools-btn" title="显示/隐藏节点右侧的工具调用小方块">🛠️ 侧边工具</button>
+                <button id="toggle-order-btn" title="切换纵向时间顺序">${state.chronologicalTasks ? '↓ 时间正序' : '↑ 最新置顶'}</button>
+              </div>`
+            : ''
+        }
+      </nav>
 
-        <div class="legend-group">
-          ${activeSkills
-            .map((sk) => {
-              const tip = `AITP Skill: ${sk.name} (${sk.label})\n用途: ${sk.purpose}\n累计调用: ${sk.call_count} 次 · 最近节点: ${sk.last_step_id || '—'}`;
-              return `<span class="mini-pill has-calls ${state.skillFilter === sk.name ? 'selected' : ''}" data-skill="${escapeHtml(sk.name)}" data-hover-tip="${escapeHtml(tip)}">🧭${escapeHtml(shortSkillName(sk.name))}×${sk.call_count}</span>`;
-            })
-            .join('')}
-          ${
-            idleSkillsCount > 0
-              ? `<span class="mini-pill" data-hover-tip="${escapeHtml(
-                  `其余 ${idleSkillsCount} 个已安装 AITP Skill 当前处于待命状态:\n` +
-                    (snap.aitp?.skills || [])
-                      .filter((s) => s.call_count === 0)
-                      .map((s) => `• ${s.name}: ${s.label}`)
-                      .join('\n'),
-                )}">+${idleSkillsCount} 待命</span>`
-              : ''
-          }
-          ${
-            state.laneFilter || state.skillFilter
-              ? `<span class="mini-pill selected" id="clear-filter-btn">✕ 清除高亮</span>`
-              : ''
-          }
-        </div>
-      </div>
+      ${renderActiveLiveStrip(snap)}
 
-      ${renderVerticalTimeTreeCanvas(snap)}
+      ${
+        state.activeTab === 'tree'
+          ? `${renderHomepageLegend(snap)}${renderVerticalTimeTreeCanvas(snap)}`
+          : state.activeTab === 'division'
+            ? renderDivisionTab(snap)
+            : state.activeTab === 'aitp'
+              ? renderAitpTab(snap)
+              : renderLedgerTab(snap)
+      }
 
       <div id="hover-card" class="hover-card" style="display:none"></div>
       ${drawerNode ? renderClickDrawer(drawerNode) : ''}
@@ -971,9 +1427,18 @@ function render() {
     </div>
   `;
 
-  // Controls
+  // Tab switching
+  document.querySelectorAll<HTMLElement>('[data-tab]').forEach((el) => {
+    el.addEventListener('click', () => {
+      const tab = (el.dataset.tab || 'tree') as TabId;
+      state.activeTab = tab;
+      render();
+    });
+  });
+
+  // Homepage controls
   document.getElementById('toggle-tools-btn')?.addEventListener('click', () => {
-    state.showToolBlocks = !state.showToolBlocks;
+    state.showSideTools = !state.showSideTools;
     render();
   });
 
@@ -1015,7 +1480,24 @@ function render() {
     });
   });
 
-  // Hover Tooltip (zero DOM re-render, instant 60fps floating card!)
+  // Jump from Division / AITP tabs straight to Homepage filtered view
+  document.querySelectorAll<HTMLElement>('[data-jump-lane]').forEach((el) => {
+    el.addEventListener('click', () => {
+      state.laneFilter = el.dataset.jumpLane || null;
+      state.activeTab = 'tree';
+      render();
+    });
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-jump-skill]').forEach((el) => {
+    el.addEventListener('click', () => {
+      state.skillFilter = el.dataset.jumpSkill || null;
+      state.activeTab = 'tree';
+      render();
+    });
+  });
+
+  // Instant 60fps Floating Hover Tooltips (Main Blocks, Side Tool Mini-Blocks, Loop Cards)
   const hoverCard = document.getElementById('hover-card');
   if (hoverCard) {
     document.querySelectorAll<HTMLElement>('[data-hover-node]').forEach((el) => {
@@ -1027,11 +1509,38 @@ function render() {
         hoverCard.style.display = 'flex';
         positionHoverCard(hoverCard, ev.clientX, ev.clientY);
       });
-      el.addEventListener('mousemove', (ev) => {
-        positionHoverCard(hoverCard, ev.clientX, ev.clientY);
-      });
+      el.addEventListener('mousemove', (ev) => positionHoverCard(hoverCard, ev.clientX, ev.clientY));
       el.addEventListener('mouseleave', () => {
         hoverCard.style.display = 'none';
+      });
+    });
+
+    document.querySelectorAll<HTMLElement>('[data-side-tool-key]').forEach((el) => {
+      el.addEventListener('mouseenter', (ev) => {
+        const sk = el.dataset.sideToolKey || '';
+        const entry = sideToolLookup.get(sk);
+        if (!entry) return;
+        hoverCard.innerHTML = buildSideToolHoverHtml(entry.node, entry.tool);
+        hoverCard.style.display = 'flex';
+        positionHoverCard(hoverCard, ev.clientX, ev.clientY);
+      });
+      el.addEventListener('mousemove', (ev) => positionHoverCard(hoverCard, ev.clientX, ev.clientY));
+      el.addEventListener('mouseleave', () => {
+        hoverCard.style.display = 'none';
+      });
+      el.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        const sk = el.dataset.sideToolKey || '';
+        const entry = sideToolLookup.get(sk);
+        if (!entry) return;
+        if (entry.tool.open_file) {
+          void openWorkspaceFile(entry.node.cwd, entry.tool.open_file);
+        } else {
+          state.drawerNodeKey = nodeKey(entry.node);
+          state.artifactContent = null;
+          state.artifactFiles = [];
+          render();
+        }
       });
     });
 
@@ -1043,16 +1552,14 @@ function render() {
         hoverCard.style.display = 'flex';
         positionHoverCard(hoverCard, ev.clientX, ev.clientY);
       });
-      el.addEventListener('mousemove', (ev) => {
-        positionHoverCard(hoverCard, ev.clientX, ev.clientY);
-      });
+      el.addEventListener('mousemove', (ev) => positionHoverCard(hoverCard, ev.clientX, ev.clientY));
       el.addEventListener('mouseleave', () => {
         hoverCard.style.display = 'none';
       });
     });
   }
 
-  // Click Block -> Open Detail Drawer
+  // Click Main Block / Ledger Row -> Open Detail Drawer
   document.querySelectorAll<HTMLElement>('[data-node-key]').forEach((el) => {
     el.addEventListener('click', (ev) => {
       ev.stopPropagation();
@@ -1064,7 +1571,6 @@ function render() {
     });
   });
 
-  // Close Drawer on backdrop click or close button
   document.getElementById('close-drawer-btn')?.addEventListener('click', () => {
     state.drawerNodeKey = null;
     render();
@@ -1086,7 +1592,8 @@ function render() {
   });
 
   document.querySelectorAll<HTMLElement>('[data-open-research]').forEach((el) => {
-    el.addEventListener('click', () => {
+    el.addEventListener('click', (ev) => {
+      ev.stopPropagation();
       const cwd = el.dataset.openResearch || '';
       if (cwd) void openWorkspaceFile(cwd, 'research.md');
     });
