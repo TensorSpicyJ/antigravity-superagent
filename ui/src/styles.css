@@ -90,6 +90,17 @@ html, body {
   border-radius: 999px;
 }
 
+.source-chip {
+  font-family: var(--mono);
+  font-size: 10px;
+  color: #ddd6fe;
+  background: rgba(167, 139, 250, 0.13);
+  border: 1px solid rgba(167, 139, 250, 0.35);
+  padding: 1px 7.5px;
+  border-radius: 999px;
+  cursor: default;
+}
+
 .controls {
   display: flex;
   align-items: center;
@@ -501,6 +512,78 @@ button.active-toggle {
 .bsd-pass_with_caveats, .bsd-revise { background: var(--warn); }
 .bsd-fail, .bsd-block, .bsd-authority_alert { background: var(--err); }
 
+/* Concrete Model + Thinking Effort Row inside EVERY Process Block */
+.blk-model-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  min-width: 0;
+}
+
+.model-pill {
+  font-family: var(--mono);
+  font-size: 9.3px;
+  font-weight: 600;
+  padding: 0.5px 5px;
+  border-radius: 4px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 126px;
+}
+.mp-gemini {
+  color: #7dd3fc;
+  background: rgba(56, 189, 248, 0.13);
+  border: 1px solid rgba(56, 189, 248, 0.28);
+}
+.mp-codex {
+  color: #ddd6fe;
+  background: rgba(167, 139, 250, 0.15);
+  border: 1px solid rgba(167, 139, 250, 0.32);
+}
+.mp-det {
+  color: #6ee7b7;
+  background: rgba(52, 211, 153, 0.12);
+  border: 1px solid rgba(52, 211, 153, 0.28);
+}
+
+.effort-pill {
+  font-family: var(--mono);
+  font-size: 9px;
+  font-weight: 600;
+  padding: 0.5px 4.5px;
+  border-radius: 4px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  color: var(--text-secondary);
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+.effort-pill.ef-xhigh {
+  color: #f9a8d4;
+  background: rgba(244, 114, 182, 0.15);
+  border-color: rgba(244, 114, 182, 0.36);
+}
+.effort-pill.ef-high {
+  color: #fde047;
+  background: rgba(234, 179, 8, 0.13);
+  border-color: rgba(234, 179, 8, 0.32);
+}
+.effort-pill.ef-medium {
+  color: #93c5fd;
+  background: rgba(147, 197, 253, 0.13);
+  border-color: rgba(147, 197, 253, 0.3);
+}
+.effort-pill.ef-low {
+  color: var(--text-secondary);
+}
+.effort-pill.ef-deterministic {
+  color: #6ee7b7;
+  background: rgba(52, 211, 153, 0.11);
+  border-color: rgba(52, 211, 153, 0.25);
+}
+
 /* 1-Sentence Work Content / Goal inside each Block */
 .blk-goal {
   font-size: 10.8px;
@@ -790,6 +873,18 @@ button.active-toggle {
   justify-content: space-between;
   gap: 6px;
   font-size: 11.8px;
+}
+
+.source-box {
+  background: rgba(167, 139, 250, 0.08);
+  border: 1px solid rgba(167, 139, 250, 0.28);
+  border-left: 3.5px solid var(--codex);
+  border-radius: 8px;
+  padding: 8px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11.2px;
 }
 
 .split-wrap {

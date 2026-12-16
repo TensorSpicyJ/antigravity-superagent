@@ -94,7 +94,8 @@ def main(argv: List[str] | None = None) -> int:
     p_step.add_argument("--parent-ticket", default=None)
     p_step.add_argument("--parents", nargs="*", default=None)
     p_step.add_argument("--role", default="Router (Gemini)")
-    p_step.add_argument("--model", default="gemini")
+    p_step.add_argument("--model", default=engine.DEFAULT_GEMINI_MODEL)
+    p_step.add_argument("--effort", default=None, help="Thinking effort (low/medium/high/xhigh)")
     p_step.add_argument("--status", choices=["active", "done", "blocked", "needs_human"], default="done")
     p_step.add_argument("--summary", required=True)
     p_step.add_argument("--cwd", default=None)
@@ -188,6 +189,7 @@ def main(argv: List[str] | None = None) -> int:
             parent_ids=args.parents,
             worker_role=args.role,
             worker_model=args.model,
+            reasoning_effort=args.effort,
             status=args.status,
             summary_text=args.summary,
             cwd=args.cwd,

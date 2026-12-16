@@ -361,6 +361,71 @@ class TestAntigravitySuperagent(unittest.TestCase):
             self.assertFalse(m_ms["loop_summary"]["is_closed"])
             self.assertEqual(m_ms["loop_summary"]["status"], "partial")
 
+    def test_concrete_model_reasoning_effort_and_codex_source(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            spill = Path(td) / "runs"
+            os.environ["SUPERAGENT_REGISTRY_PATH"] = str(Path(td) / "roots_registry.json")
+            engine.DEFAULT_REGISTRY_PATH = os.environ["SUPERAGENT_REGISTRY_PATH"]
+
+            # 1) Legacy "gemini" Mandate -> should resolve to concrete gemini-3.1-pro + high
+            engine.record_agent_step(
+                step_id="M-MOD",
+                kind="mandate",
+                mandate_id="M-MOD",
+                worker_model="gemini",
+                summary_text="Test concrete model resolution",
+                cwd=td,
+                spill_root=str(spill),
+            )
+            # 2) Legacy "codex-default" Ticket + custom medium effort
+            t_dir = spill / "T-MOD-01"
+            t_dir.mkdir(parents=True, exist_ok=True)
+            (t_dir / "summary.json").write_text(
+                json.dumps(
+                    {
+                        "kind": "ticket",
+                        "ticket_id": "T-MOD-01",
+                        "mandate_id": "M-MOD",
+                        "parent_ticket_id": "M-MOD",
+                        "worker_model": "codex-default",
+                        "reasoning_effort": "medium",
+                        "exit_code": 0,
+                        "started_at": engine.utc_now(),
+                        "finished_at": engine.utc_now(),
+                        "response": "Derived tight bound",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            # 3) Fast Path 0-LLM deterministic check
+            engine.fast_path_gate(
+                checks=[{"name": "det_chk", "command": "python3 -c 'assert True'"}],
+                cwd=td,
+                mandate_id="M-MOD",
+                parent_ticket_id="T-MOD-01",
+                gate_id="FP-MOD-01",
+                spill_root=str(spill),
+            )
+
+            snap = engine.get_board_snapshot(spill_root=str(spill), mandate_id="M-MOD")
+            csrc = snap["codex_source"]
+            self.assertTrue(csrc["default_model"])
+            self.assertNotEqual(csrc["default_model"], "codex-default")
+            self.assertTrue(csrc["source_label"])
+
+            nodes = {n["id"]: n for n in snap["mandates"][0]["nodes"]}
+            self.assertEqual(nodes["M-MOD"]["worker_model"], engine.DEFAULT_GEMINI_MODEL)
+            self.assertEqual(nodes["M-MOD"]["reasoning_effort"], engine.DEFAULT_GEMINI_EFFORT)
+            self.assertEqual(nodes["T-MOD-01"]["worker_model"], csrc["default_model"])
+            self.assertEqual(nodes["T-MOD-01"]["reasoning_effort"], "medium")
+            self.assertEqual(nodes["FP-MOD-01"]["worker_model"], "0-LLM (bash/python)")
+            self.assertEqual(nodes["FP-MOD-01"]["reasoning_effort"], "deterministic")
+
+            roster_by_lane = {r["lane"]: r for r in snap["roster"]}
+            self.assertIn("数理推演", roster_by_lane["codex_worker"]["title"])
+            self.assertEqual(roster_by_lane["codex_worker"]["default_model"], csrc["default_model"])
+            self.assertEqual(roster_by_lane["fast_path"]["default_effort"], "deterministic")
+
 
 if __name__ == "__main__":
     unittest.main()

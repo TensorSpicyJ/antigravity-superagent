@@ -1,50 +1,45 @@
 ---
 name: codex-collab
-description: Orchestrate multi-model collaboration between Antigravity (Gemini) and local Codex CLI (GPT) via the codex-superagent MCP server and unified Superagent dashboard. Use when dispatching hard-core coding, complex debugging, symbolic/numerical verification scripts, Lean 4 proof work, or independent read-only adversarial code/derivation reviews to Codex. Do not invoke for trivial edits or quick lookups.
+description: Orchestrate multi-model collaboration between Antigravity (Gemini) and local Codex CLI (GPT) via the codex-superagent MCP server and unified Superagent dashboard. Use when dispatching mathematical derivations, tight bound proofs, hard-core coding, complex debugging, symbolic/numerical verification scripts, Lean 4 proof work, or independent read-only adversarial reviews to Codex. Do not invoke for trivial edits or quick lookups.
 ---
 
 # Gemini × Codex Multi-Model Collaboration Protocol
 
-Antigravity (Gemini) acts as the **Router / Coordinator** and local Codex CLI (`0.166.0+`) acts as a **specialized Worker & Independent Reviewer**, connected through **反重力 Superagent** (`antigravity-superagent/server/mcp_server.py`). All Gemini and Codex steps converge into a single visual side-pane dashboard (`open_superagent_board`).
+Antigravity (**Gemini**, `gemini-3.1-pro`) acts as the **Interactive Router, Memory Keeper & Literature/Pedagogy Lead**, while local **Codex CLI** (`gpt-6.1-sol` via ChatGPT official direct backend) acts as the **Primary Deep-Reasoning, Math Proof & Precision Compute Engine** plus **Tier-3 Adversarial Blind Reviewer**, unified in **反重力 Superagent** (`open_superagent_board`).
 
-## 1. Capability Split
+## 1. Rebalanced Capability Split & Thinking Effort Routing
 
-| Role | Primary Strengths | Typical Tasks |
+| Role & Concrete Model | Thinking Effort (`reasoning_effort`) | Primary Strengths & Owned Tasks |
 | :--- | :--- | :--- |
-| **Antigravity (Gemini) — Router & Synthesizer** | Global context integration, elastic tier selection, architecture/decomposition, research narrative & `research.md` stewardship, multimodal inspection, browser workflows, final acceptance | Selecting Loop Tier (`0/1/2/3`), framing Mandates & Tickets, logging Router/Gemini steps (`record_agent_step`), literature synthesis, UI/PPT/plots, final integration |
-| **Codex (GPT) — Compute & Formal Worker (`workspace-write`)** | Precision coding, deep refactoring, tricky root-cause debugging, symbolic/numerical verification scripts (SymPy/NumPy/SciPy), Lean 4 proof engineering | Implementing bounded modules, writing independent numerical/symbolic check scripts, fixing subtle bugs, grinding Lean 4 tactics |
-| **Codex (GPT) — Adversarial Blind Reviewer (`read-only`, `--ephemeral`)** | Independent second-brain auditing with zero producer conversation bias | **Tier-3 Milestone / Explicit Audit only**: auditing consequential derivations, sign/factor/limit checks, security/logic review, `aitp-verify` second reads |
+| **Gemini (`gemini-3.1-pro`) — Router, Literature & Pedagogy** | `high` | User dialogue & research motivation alignment, `aitp-memory` navigation, Elastic Loop Tier selection (`0–3`), multi-paper arXiv breadth synthesis, multimodal figure reading, beginner-friendly teaching notes, final `research.md` integration |
+| **Codex (`gpt-6.1-sol`) — Core Math Derivation & Proof Lead** | `high` (standard derivations/proofs) or `xhigh` (hardest theorems / subtle bounds) | **Primary mathematical/logical reasoning engine**: multi-step analytical derivations, tight inequality & variance bounds, quantifier/assumption audits, explicit counterexample construction, Lean 4 formal proof tactics |
+| **Codex (`gpt-6.1-sol`) — Precision Code & Numerics Worker** | `medium` (routine scripts/tests) or `high` (tricky root-cause debugging) | Writing deterministic SymPy/NumPy/SciPy verification scripts, complex refactoring, subtle bug diagnosis, performance-critical modules |
+| **Codex (`gpt-6.1-sol`) — Zero-History Blind Reviewer** | `high` (`--ephemeral`, `read-only`) | **Tier-3 Milestone / Explicit Audit only**: independent second-brain verification with zero producer conversation bias (`aitp-verify`) |
 
 ## 2. Elastic Loop Tiers (Do NOT Run All 5 Steps by Default!)
 
-Match the loop depth to the task's actual stakes instead of running a rigid 5-step pipeline every time:
+1. **Tier 0 — Direct Turn (0 nodes)**: Concept explanations, motivation discussions, indexing notes, or small 1-file edits → handle directly in main turn.
+2. **Tier 1 — Quick Code Loop (`loop_mode="quick_code"`, 2–3 steps)**: Coding, numerical scripts, plotting, bugfixes → `M → T (codex_dispatch, effort="medium"|"high") → FP (fast_path_gate)` (with `codex_reply` self-repair if `FP` fails). **Stop as soon as `FP` passes — skip `V`!**
+3. **Tier 2 — Lightweight Exploration (`loop_mode="explore"`, 2 steps)**: First-pass analytical derivation (`codex_dispatch, effort="high"`), codebase diagnosis, or literature comparison without test scripts → `M → T`. **Stop when `T` delivers — skip `FP` and `V`!**
+4. **Tier 3 — Milestone Verification (`loop_mode="milestone"`, full 5 steps)**: Consequential theorems/bounds/code entering `research.md` / `STATE.md`, papers, or production releases → `M → T(parallel) → FP → V (codex_blind_review, effort="high") → [repair] → INT`.
 
-1. **Tier 0 — Direct Turn (0 nodes)**: Concept explanations, motivation discussions, indexing notes, or small 1-file edits → **do NOT call Codex or Superagent**; handle directly.
-2. **Tier 1 — Quick Code Loop (`loop_mode="quick_code"`, 2–3 steps)**: Coding, scripts, plotting, bugfixes → `M → T (codex_dispatch) → FP (fast_path_gate)` (with `codex_reply` self-repair if `FP` fails). **Stop as soon as `FP` passes — do NOT run `codex_blind_review`!**
-3. **Tier 2 — Lightweight Exploration (`loop_mode="explore"`, 2 steps)**: Read-only codebase diagnosis, literature comparison, or schematic exploration without test scripts → `M → T`. **Stop when `T` delivers — skip `FP` and `V`!**
-4. **Tier 3 — Milestone Verification (`loop_mode="milestone"`, full 5 steps)**: Consequential claims/code entering `research.md` / `STATE.md`, papers, or production releases → `M → T(parallel) → FP → V (codex_blind_review) → [repair] → INT`.
+## 3. Unified MCP Tools & >3m Long-Run Note
 
-## 3. Unified MCP Tools
-
-1. `open_superagent_board` — Open or refresh the unified **反重力 Superagent** side-pane dashboard (Vertical Time-Tree Homepage, Division Matrix, AITP Monitor, and Event Ledger).
-2. `record_agent_step` — Log Gemini Router Mandates (`kind="mandate"`, `loop_mode="explore" | "quick_code" | "milestone"`), Gemini worker outputs (`kind="gemini_ticket"`), or Router integrations (`kind="integration"`).
-3. `codex_dispatch` — Send a bounded Ticket (`T-xx`) bound to a Mandate (`M-xx`).
-4. `codex_reply` — Resume an existing Codex `thread_id` (e.g., pass back Fast Path failures for Worker self-repair).
-5. `fast_path_gate` — Run deterministic zero-LLM checks (`FP-xx`: `pytest`, SymPy/NumPy scripts, `lake build`, lint/schema checks).
-6. `codex_blind_review` — Launch an independent `--ephemeral` + `read-only` zero-history reviewer returning structured `V-xx` findings (`blocking / important / minor`). Reserved for Tier-3 milestones or explicit user audit requests.
+1. `open_superagent_board` — Open or refresh the unified **反重力 Superagent** side-pane dashboard (every Block displays concrete `worker_model` + `reasoning_effort`, and the header/Division Matrix displays the live Codex connection source).
+2. `record_agent_step` — Log Gemini Mandates (`kind="mandate"`, `loop_mode=...`), Gemini literature/pedagogy tickets (`kind="gemini_ticket"`), or Router integrations (`kind="integration"`), passing concrete `worker_model` & `reasoning_effort`.
+3. `codex_dispatch` — Dispatch a bounded Ticket (`T-xx`) to Codex with explicit `reasoning_effort` (`"medium" | "high" | "xhigh"`) and `allowed_paths`.
+4. `codex_reply` — Resume an existing Codex `thread_id` (e.g. Fast Path self-repair).
+5. `fast_path_gate` — Run deterministic zero-LLM checks (`FP-xx`: `0-LLM (bash/python) · deterministic`).
+6. `codex_blind_review` — Launch an independent `--ephemeral` + `read-only` zero-history reviewer (`V-xx`, default `reasoning_effort="high"`).
 7. `recall_lookup` — Trace `[M-xx] -> [T-xx] ...` records from `recall.jsonl`.
 
-**CLI Fallback** (for scripts, `run_workflow`, or long >3m runs):
+**CLI Fallback** (recommended whenever a `high` / `xhigh` derivation or `blind-review` may exceed the 3-minute MCP RPC timeout; streams live `.active/<id>.json` telemetry identically to the UI):
 ```bash
 python3 <path-to-antigravity-superagent>/server/cli.py <dispatch|reply|blind-review|fast-path|record-step|recall|board-data> ...
 ```
 
 ## 4. Permission Tiers & Safety Boundaries
 
-| Tier | Sandbox Mode | When to Use | Guardrails |
-| :--- | :--- | :--- | :--- |
-| **Audit / Analysis (Default)** | `read-only` | Code review, derivation check, bug diagnosis, counterexample hunting | Zero workspace mutation; blind reviews also set `ephemeral=true` |
-| **Bounded Implementation** | `workspace-write` | Writing scripts, modules, tests, or Lean proofs | Must pass explicit `allowed_paths` and `done_criteria`; use `worktree=true` for parallel git edits |
-| **Forbidden** | `danger-full-access` | Never used | Rejected by engine |
-
-**Subscription Without Authority**: Workers never edit `research.md`, `STATE.md`, `AGENTS.md`, or `research-knowledge/`. The engine automatically runs a post-run diff check and surfaces any violation on the Superagent board.
+- **`read-only` (Default for audits/reviews)**: Zero workspace mutation; blind reviews also enforce `ephemeral=true`.
+- **`workspace-write` (Bounded implementation & derivations)**: Must specify explicit `allowed_paths` (e.g. `["derivations/"]` or `["numerics/"]`) and `done_criteria`.
+- **Subscription Without Authority**: Workers never edit `research.md`, `STATE.md`, `AGENTS.md`, or `research-knowledge/`. Violations are automatically flagged on the Superagent board.

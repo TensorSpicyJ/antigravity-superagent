@@ -57,10 +57,136 @@ def _default_skills_dir() -> str:
 DEFAULT_CODEX_BIN = _resolve_codex_bin()
 DEFAULT_SPILL_ROOT = _default_spill_root()
 DEFAULT_SKILLS_DIR = _default_skills_dir()
+DEFAULT_GEMINI_MODEL = os.environ.get("SUPERAGENT_GEMINI_MODEL", "gemini-3.1-pro")
+DEFAULT_GEMINI_EFFORT = os.environ.get("SUPERAGENT_GEMINI_EFFORT", "high")
 DEFAULT_REGISTRY_PATH = os.environ.get(
     "SUPERAGENT_REGISTRY_PATH",
     str(Path(DEFAULT_SPILL_ROOT) / "roots_registry.json"),
 )
+
+
+_CACHED_CODEX_CLI_VERSION: Optional[str] = None
+
+
+def _get_codex_cli_version() -> str:
+    global _CACHED_CODEX_CLI_VERSION
+    if _CACHED_CODEX_CLI_VERSION is not None:
+        return _CACHED_CODEX_CLI_VERSION
+    try:
+        proc = subprocess.run(
+            [DEFAULT_CODEX_BIN, "--version"],
+            capture_output=True,
+            text=True,
+            timeout=2,
+        )
+        ver = (proc.stdout or proc.stderr or "").strip().splitlines()[0] if (proc.stdout or proc.stderr) else ""
+        _CACHED_CODEX_CLI_VERSION = ver
+    except Exception:
+        _CACHED_CODEX_CLI_VERSION = ""
+    return _CACHED_CODEX_CLI_VERSION
+
+
+def inspect_codex_source() -> Dict[str, Any]:
+    """Read non-secret model, reasoning_effort, and provider source metadata from local Codex config."""
+    home_str = str(Path.home())
+    bin_disp = (
+        "~" + DEFAULT_CODEX_BIN[len(home_str) :]
+        if DEFAULT_CODEX_BIN.startswith(home_str)
+        else DEFAULT_CODEX_BIN
+    )
+    info: Dict[str, Any] = {
+        "provider": "OpenAI",
+        "auth_mode": "unknown",
+        "base_url": "",
+        "wire_api": "",
+        "default_model": os.environ.get("SUPERAGENT_CODEX_MODEL", "gpt-5-codex"),
+        "default_reasoning_effort": os.environ.get("SUPERAGENT_CODEX_EFFORT", "high"),
+        "service_tier": "",
+        "context_window": 0,
+        "cli_version": _get_codex_cli_version(),
+        "cli_bin": bin_disp,
+        "source_label": "Local Codex CLI",
+    }
+    cfg_candidates = [
+        Path.home() / ".codex" / "config.toml",
+        Path.home() / "Playground" / "agent-homes" / "codex" / ".codex" / "config.toml",
+    ]
+    for cfg in cfg_candidates:
+        if not cfg.exists():
+            continue
+        try:
+            text = cfg.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        m_mod = re.search(r'^\s*model\s*=\s*"([^"]+)"', text, re.M)
+        m_eff = re.search(r'^\s*model_reasoning_effort\s*=\s*"([^"]+)"', text, re.M)
+        m_prv = re.search(r'^\s*model_provider\s*=\s*"([^"]+)"', text, re.M)
+        m_url = re.search(r'^\s*base_url\s*=\s*"([^"]+)"', text, re.M)
+        m_wir = re.search(r'^\s*wire_api\s*=\s*"([^"]+)"', text, re.M)
+        m_tir = re.search(r'^\s*service_tier\s*=\s*"([^"]+)"', text, re.M)
+        m_ctx = re.search(r'^\s*model_context_window\s*=\s*(\d+)', text, re.M)
+        if m_mod:
+            info["default_model"] = m_mod.group(1).strip()
+        if m_eff:
+            info["default_reasoning_effort"] = m_eff.group(1).strip()
+        if m_prv:
+            info["provider"] = m_prv.group(1).strip()
+        if m_url:
+            info["base_url"] = m_url.group(1).strip()
+        if m_wir:
+            info["wire_api"] = m_wir.group(1).strip()
+        if m_tir:
+            info["service_tier"] = m_tir.group(1).strip()
+        if m_ctx:
+            info["context_window"] = int(m_ctx.group(1))
+        break
+
+    auth_file = Path.home() / ".codex" / "auth.json"
+    if auth_file.exists():
+        try:
+            ad = json.loads(auth_file.read_text(encoding="utf-8", errors="replace"))
+            if isinstance(ad, dict) and ad.get("auth_mode"):
+                info["auth_mode"] = str(ad["auth_mode"])
+        except Exception:
+            pass
+
+    if "chatgpt.com" in info["base_url"] or info["auth_mode"] == "chatgpt":
+        tier_sfx = f" · {info['service_tier']}" if info["service_tier"] else ""
+        info["source_label"] = f"ChatGPT 官方直连 ({info['provider']}{tier_sfx})"
+    elif info["base_url"]:
+        info["source_label"] = f"{info['provider']} ({info['base_url']})"
+    else:
+        info["source_label"] = f"{info['provider']} ({info['auth_mode']})"
+    return info
+
+
+def _resolve_model_and_effort(
+    kind: str,
+    raw_model: Any,
+    raw_effort: Any,
+    codex_src: Optional[Dict[str, Any]] = None,
+) -> Tuple[str, str]:
+    """Normalize concrete worker_model and reasoning_effort across all live and historical nodes."""
+    rm = str(raw_model or "").strip()
+    rm_low = rm.lower()
+    re_str = str(raw_effort or "").strip().lower()
+
+    if kind == "fast_path_gate" or rm_low in ("deterministic", "zero-llm", "0-llm", "0-llm (bash/python)"):
+        return "0-LLM (bash/python)", "deterministic"
+
+    is_codex_explicit = any(tok in rm_low for tok in ("gpt", "codex", "o1", "o3", "o4"))
+    is_codex_kind = kind in ("ticket", "ticket_reply", "blind_review") and "gemini" not in rm_low
+    if is_codex_explicit or is_codex_kind:
+        csrc = codex_src or inspect_codex_source()
+        c_def_m = str(csrc.get("default_model") or "gpt-5-codex")
+        c_def_e = str(csrc.get("default_reasoning_effort") or "high")
+        model = c_def_m if rm_low in ("", "codex-default", "codex", "default") else rm
+        effort = re_str if re_str else ("high" if kind == "blind_review" else c_def_e)
+        return model, effort
+
+    model = DEFAULT_GEMINI_MODEL if rm_low in ("", "gemini", "antigravity", "default") else rm
+    effort = re_str if re_str else DEFAULT_GEMINI_EFFORT
+    return model, effort
 
 DEFAULT_FORBIDDEN_PATTERNS = (
     "research.md",
@@ -152,43 +278,43 @@ AITP_SKILL_CATALOG: List[Dict[str, str]] = [
 LANE_DEFINITIONS: List[Dict[str, str]] = [
     {
         "lane": "router",
-        "title": "Router / 总控协调者",
+        "title": "Router / 交互与记忆主控",
         "engine": "Gemini",
-        "charter": "把握全局物理图像、锚定 Mandate (M-xx)、拆解派单、唯一写回 research.md",
-        "authority": "👑 主笔记唯一写手 (research.md)",
-        "handoff_to": "Gemini / Codex Workers",
-    },
-    {
-        "lane": "gemini_worker",
-        "title": "理论与文献 Worker",
-        "engine": "Gemini",
-        "charter": "跨文献长上下文综合、能标/对称性定调、理论草稿与讲义推演",
-        "authority": "✍️ 分支笔记只写 (禁改主线)",
-        "handoff_to": "Fast Path / Router",
+        "charter": "直面用户沟通、恢复 AITP 记忆、选择 0–3 档弹性 Loop、统筹派单与通俗总装、唯一回写主笔记",
+        "authority": "👑 主笔记唯一写手 (research.md / STATE.md)",
+        "handoff_to": "Codex 推理主力 / Gemini 文献支线",
     },
     {
         "lane": "codex_worker",
-        "title": "计算与形式化 Worker",
+        "title": "核心数理推演与计算主力",
         "engine": "Codex (GPT)",
-        "charter": "SymPy/NumPy 符号数值验算、硬核算法与重构、Lean 4 形式化证明攻坚",
-        "authority": "🛠️ 受限目录写入 (allowed_paths)",
-        "handoff_to": "Fast Path Gate (FP-xx)",
+        "charter": "【深度推理主力】严格公式推导、紧界证明、反例构造、SymPy/NumPy 精确验算与 Lean 4 形式化攻坚",
+        "authority": "🛠️ 受限目录写入 (derivations/ numerics/)",
+        "handoff_to": "Fast Path 门控 / 轻量直接闭环",
+    },
+    {
+        "lane": "gemini_worker",
+        "title": "文献广度与通俗讲义 Worker",
+        "engine": "Gemini",
+        "charter": "多源文献广度扫描、arXiv 原文地图归档、多模态读图与面向初学者的直观物理讲义写作",
+        "authority": "✍️ 文献与讲义目录写入 (禁改主线)",
+        "handoff_to": "Router / Codex 交叉验算",
     },
     {
         "lane": "fast_path",
-        "title": "Fast Path 确定性门控",
+        "title": "Fast Path 零LLM硬门控",
         "engine": "Zero-LLM",
-        "charter": "零大模型确定性硬检查（量纲/极限/单测/脚本退出码/Lean 编译），失败直接打回",
+        "charter": "零大模型确定性硬检查（闭合解误差断言、单测、量纲极限、Lean 编译），失败直接打回自修",
         "authority": "⚡ 零 LLM 自动校验沙箱",
-        "handoff_to": "通过→盲审 | 失败→打回自修",
+        "handoff_to": "1档直接闭环 | 3档进盲审 | 失败打回",
     },
     {
         "lane": "blind_reviewer",
-        "title": "独立对抗盲审 Reviewer",
-        "engine": "Codex (Read-Only)",
-        "charter": "零主对话历史、只读临时会话独立二读（aitp-verify），专抓符号/极限漏洞与反例",
+        "title": "零历史对抗盲审 Reviewer",
+        "engine": "Codex (Ephemeral)",
+        "charter": "仅 3 档里程碑启用：零主会话记忆、只读临时会话独立重算（aitp-verify），专抓量词越界与隐藏假设",
         "authority": "🔒 严格只读 + Ephemeral 零记忆",
-        "handoff_to": "Router 裁决并入 / 人类拍板",
+        "handoff_to": "Router 裁决并入 / 源头返修",
     },
 ]
 
@@ -907,7 +1033,8 @@ def record_agent_step(
     parent_ticket_id: Optional[str] = None,
     parent_ids: Optional[List[str]] = None,
     worker_role: str = "Router (Gemini)",
-    worker_model: str = "gemini",
+    worker_model: str = DEFAULT_GEMINI_MODEL,
+    reasoning_effort: Optional[str] = None,
     status: str = "done",
     summary_text: str,
     cwd: Optional[str] = None,
@@ -939,6 +1066,8 @@ def record_agent_step(
     resolved_cwd = str(Path(cwd).resolve()) if cwd else str(Path.cwd())
     artifact_list = list(artifacts or [])
     skills_used, phase_used = _infer_aitp_metadata(kind, aitp_skills, aitp_phase)
+    eff_model = DEFAULT_GEMINI_MODEL if worker_model in ("", "gemini", "Gemini") else worker_model
+    eff_effort = reasoning_effort or DEFAULT_GEMINI_EFFORT
 
     # Manage live active state when Gemini reports status="active" vs completion
     marker_path = _active_marker_path(spill_root_path, sid)
@@ -950,7 +1079,8 @@ def record_agent_step(
                 "kind": kind,
                 "mandate_id": mandate_id,
                 "worker_role": worker_role,
-                "worker_model": worker_model,
+                "worker_model": eff_model,
+                "reasoning_effort": eff_effort,
                 "cwd": resolved_cwd,
                 "aitp_skills": skills_used,
                 "aitp_phase": phase_used,
@@ -975,7 +1105,8 @@ def record_agent_step(
         "parent_ticket_id": parent_ticket_id or ((parent_ids or [None])[0]),
         "parent_ids": list(parent_ids or ([parent_ticket_id] if parent_ticket_id else [])),
         "worker_role": worker_role,
-        "worker_model": worker_model,
+        "worker_model": eff_model,
+        "reasoning_effort": eff_effort,
         "status": status,
         "cwd": resolved_cwd,
         "aitp_skills": skills_used,
@@ -1007,7 +1138,8 @@ def record_agent_step(
                 "parent_ticket_id": record_summary["parent_ticket_id"],
                 "parent_ids": record_summary["parent_ids"],
                 "worker_role": worker_role,
-                "worker_model": worker_model,
+                "worker_model": eff_model,
+                "reasoning_effort": eff_effort,
                 "status": status,
                 "aitp_skills": skills_used,
                 "aitp_phase": phase_used,
@@ -1066,6 +1198,9 @@ def codex_dispatch(
     run_dir.mkdir(parents=True, exist_ok=True)
 
     skills_used, phase_used = _infer_aitp_metadata(active_kind, aitp_skills, aitp_phase)
+    codex_src = inspect_codex_source()
+    eff_model = model or codex_src["default_model"]
+    eff_effort = reasoning_effort or ("high" if active_kind == "blind_review" else codex_src["default_reasoning_effort"])
 
     prompt_text = raw_prompt_override or build_ticket_prompt(
         ticket_id=tid,
@@ -1128,7 +1263,8 @@ def codex_dispatch(
             "kind": active_kind,
             "mandate_id": mandate_id,
             "worker_role": worker_role,
-            "worker_model": model or "codex-default",
+            "worker_model": eff_model,
+            "reasoning_effort": eff_effort,
             "sandbox": sandbox,
             "allowed_paths": allowed_paths or [],
             "aitp_skills": skills_used,
@@ -1192,12 +1328,13 @@ def codex_dispatch(
         "mandate_summary": mandate_summary,
         "parent_ticket_id": parent_ticket_id,
         "worker_role": worker_role,
-        "worker_model": model or "codex-default",
+        "worker_model": eff_model,
+        "reasoning_effort": eff_effort,
         "sandbox": sandbox,
         "allowed_paths": allowed_paths or [],
         "aitp_skills": skills_used,
         "aitp_phase": phase_used,
-        "model": model or "codex-default",
+        "model": eff_model,
         "cwd": str(cwd_path),
         "thread_id": parsed["thread_id"],
         "exit_code": exit_code,
@@ -1232,6 +1369,7 @@ def codex_dispatch(
                 "thread_id": parsed["thread_id"],
                 "worker_role": worker_role,
                 "worker_model": summary["worker_model"],
+                "reasoning_effort": summary["reasoning_effort"],
                 "sandbox": sandbox,
                 "allowed_paths": allowed_paths or [],
                 "aitp_skills": skills_used,
@@ -1298,6 +1436,9 @@ def codex_reply(
     before_git = _git_status_snapshot(cwd_path)
     before_fs = _file_mtime_snapshot(cwd_path)
 
+    codex_src = inspect_codex_source()
+    eff_rep_model = model or codex_src["default_model"]
+    eff_rep_effort = codex_src["default_reasoning_effort"]
     started_at = utc_now()
     t0 = time.monotonic()
     marker = _start_active_run(
@@ -1307,7 +1448,8 @@ def codex_reply(
             "kind": "ticket_reply",
             "mandate_id": mandate_id,
             "worker_role": "Codex Worker (Repair/Reply)",
-            "worker_model": model or "codex-default",
+            "worker_model": eff_rep_model,
+            "reasoning_effort": eff_rep_effort,
             "aitp_skills": skills_used,
             "aitp_phase": phase_used,
             "cwd": str(cwd_path),
@@ -1355,7 +1497,8 @@ def codex_reply(
         "mandate_id": mandate_id,
         "parent_ticket_id": parent_ticket_id,
         "worker_role": "Codex Worker (Reply)",
-        "worker_model": model or "codex-default",
+        "worker_model": eff_rep_model,
+        "reasoning_effort": eff_rep_effort,
         "aitp_skills": skills_used,
         "aitp_phase": phase_used,
         "thread_id": parsed["thread_id"] or thread_id,
@@ -1386,6 +1529,7 @@ def codex_reply(
             "parent_ticket_id": parent_ticket_id,
             "worker_role": summary["worker_role"],
             "worker_model": summary["worker_model"],
+            "reasoning_effort": summary["reasoning_effort"],
             "aitp_skills": skills_used,
             "aitp_phase": phase_used,
             "thread_id": summary["thread_id"],
@@ -1488,7 +1632,8 @@ def codex_blind_review(
             "mandate_id": mandate_id,
             "parent_ticket_id": parent_ticket_id,
             "worker_role": result["worker_role"],
-            "worker_model": result.get("worker_model", "codex-default"),
+            "worker_model": result.get("worker_model"),
+            "reasoning_effort": result.get("reasoning_effort", reasoning_effort or "high"),
             "aitp_skills": skills_used,
             "aitp_phase": phase_used,
             "target_files": target_files,
@@ -1531,7 +1676,8 @@ def fast_path_gate(
             "kind": "fast_path_gate",
             "mandate_id": mandate_id,
             "worker_role": "Fast Path Gate (Zero-LLM)",
-            "worker_model": "deterministic",
+            "worker_model": "0-LLM (bash/python)",
+            "reasoning_effort": "deterministic",
             "aitp_skills": skills_used,
             "aitp_phase": phase_used,
             "cwd": str(cwd_path),
@@ -1618,7 +1764,8 @@ def fast_path_gate(
         "mandate_id": mandate_id,
         "parent_ticket_id": parent_ticket_id,
         "worker_role": "Fast Path Gate (Zero-LLM)",
-        "worker_model": "deterministic",
+        "worker_model": "0-LLM (bash/python)",
+        "reasoning_effort": "deterministic",
         "aitp_skills": skills_used,
         "aitp_phase": phase_used,
         "cwd": str(cwd_path),
@@ -1643,7 +1790,8 @@ def fast_path_gate(
             "mandate_id": mandate_id,
             "parent_ticket_id": parent_ticket_id,
             "worker_role": summary["worker_role"],
-            "worker_model": "deterministic",
+            "worker_model": "0-LLM (bash/python)",
+            "reasoning_effort": "deterministic",
             "aitp_skills": skills_used,
             "aitp_phase": phase_used,
             "passed": all_passed,
@@ -2348,7 +2496,11 @@ def _extract_node_substeps(summary: Dict[str, Any], run_dir: Path) -> List[Dict[
     return substeps[:14]
 
 
-def _compact_node(summary: Dict[str, Any], spill_root: Path) -> Dict[str, Any]:
+def _compact_node(
+    summary: Dict[str, Any],
+    spill_root: Path,
+    codex_src: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
     nid = (
         summary.get("id")
         or summary.get("review_id")
@@ -2359,15 +2511,14 @@ def _compact_node(summary: Dict[str, Any], spill_root: Path) -> Dict[str, Any]:
     kind = summary.get("kind", "ticket")
     role = summary.get("worker_role") or {
         "mandate": "Router (Gemini)",
-        "gemini_ticket": "Theory / Lit Worker (Gemini)",
+        "gemini_ticket": "Literature & Pedagogy Worker (Gemini)",
         "integration": "Router (Gemini)",
         "fast_path_gate": "Fast Path Gate (Zero-LLM)",
         "blind_review": "Independent Adversarial Reviewer (Codex)",
-    }.get(kind, "Compute Worker (Codex)")
-    model = summary.get("worker_model") or summary.get("model") or (
-        "gemini"
-        if kind in ("mandate", "gemini_ticket", "integration")
-        else ("deterministic" if kind == "fast_path_gate" else "codex-default")
+    }.get(kind, "Core Reasoning & Compute Worker (Codex)")
+    raw_model = summary.get("worker_model") or summary.get("model") or ""
+    model, effort = _resolve_model_and_effort(
+        kind, raw_model, summary.get("reasoning_effort"), codex_src
     )
     lane = _classify_lane(kind, role, str(model))
     status = _node_status(summary)
@@ -2435,6 +2586,7 @@ def _compact_node(summary: Dict[str, Any], spill_root: Path) -> Dict[str, Any]:
         "substeps": substeps,
         "worker_role": role,
         "worker_model": model,
+        "reasoning_effort": effort,
         "sandbox": summary.get("sandbox"),
         "allowed_paths": summary.get("allowed_paths") or [],
         "cwd": node_cwd,
@@ -2466,7 +2618,11 @@ def _compact_node(summary: Dict[str, Any], spill_root: Path) -> Dict[str, Any]:
     }
 
 
-def _load_nodes_from_root(spill_root: Path) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+def _load_nodes_from_root(
+    spill_root: Path,
+    codex_src: Optional[Dict[str, Any]] = None,
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    csrc = codex_src or inspect_codex_source()
     active_runs = _read_active_runs(spill_root)
     nodes_by_id: Dict[str, Dict[str, Any]] = {}
 
@@ -2509,13 +2665,18 @@ def _load_nodes_from_root(spill_root: Path) -> Tuple[List[Dict[str, Any]], List[
             if raw_summary is None:
                 raw_summary = recall_fallback.get(rid)
             if raw_summary is not None:
-                cn = _compact_node(raw_summary, spill_root)
+                cn = _compact_node(raw_summary, spill_root, csrc)
                 cn["_seq"] = seq_idx
                 nodes_by_id[rid] = cn
 
     for act in active_runs:
         aid = str(act.get("id") or "ACTIVE")
         akind = str(act.get("kind") or "ticket")
+        act_model, act_effort = _resolve_model_and_effort(
+            akind, act.get("worker_model"), act.get("reasoning_effort"), csrc
+        )
+        act["worker_model"] = act_model
+        act["reasoning_effort"] = act_effort
         skills_used, phase_used = _infer_aitp_metadata(
             akind, act.get("aitp_skills"), act.get("aitp_phase")
         )
@@ -2558,7 +2719,8 @@ def _load_nodes_from_root(spill_root: Path) -> Tuple[List[Dict[str, Any]], List[
                 spill_root / aid,
             ),
             "worker_role": act.get("worker_role") or "Worker",
-            "worker_model": act.get("worker_model") or "codex-default",
+            "worker_model": act_model,
+            "reasoning_effort": act_effort,
             "sandbox": act.get("sandbox"),
             "allowed_paths": act.get("allowed_paths") or [],
             "cwd": act.get("cwd") or str(spill_root.parent),
@@ -2798,8 +2960,19 @@ def _build_aitp_telemetry(
 def _build_division_summary(
     all_nodes: List[Dict[str, Any]],
     all_active: List[Dict[str, Any]],
+    codex_src: Optional[Dict[str, Any]] = None,
 ) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
     """Build detailed 5-lane division-of-labor cards + global handoff/workload summary."""
+    csrc = codex_src or inspect_codex_source()
+    c_mod = str(csrc.get("default_model") or "gpt-5-codex")
+    c_eff = str(csrc.get("default_reasoning_effort") or "high")
+    lane_model_defaults: Dict[str, Tuple[str, str]] = {
+        "router": (DEFAULT_GEMINI_MODEL, DEFAULT_GEMINI_EFFORT),
+        "codex_worker": (c_mod, f"{c_eff} (推导 high·xhigh / 脚本 medium)"),
+        "gemini_worker": (DEFAULT_GEMINI_MODEL, DEFAULT_GEMINI_EFFORT),
+        "fast_path": ("0-LLM (bash/python)", "deterministic"),
+        "blind_reviewer": (c_mod, "high"),
+    }
     roster: List[Dict[str, Any]] = []
     gemini_runs = 0
     codex_runs = 0
@@ -2854,9 +3027,12 @@ def _build_division_summary(
                 else ""
             )[:140]
 
+        def_m, def_e = lane_model_defaults.get(lkey, (c_mod, c_eff))
         roster.append(
             {
                 **ldef,
+                "default_model": def_m,
+                "default_effort": def_e,
                 "state": "working" if working else ("ready" if lnodes else "idle"),
                 "active_count": len(working),
                 "total_runs": len(lnodes),
@@ -2867,6 +3043,8 @@ def _build_division_summary(
                 "latest_id": latest["id"] if latest else None,
                 "latest_mandate": latest["mandate_id"] if latest else None,
                 "latest_status": latest["status"] if latest else None,
+                "latest_model": latest.get("worker_model") if latest else def_m,
+                "latest_effort": latest.get("reasoning_effort") if latest else def_e,
                 "latest_ts": (latest.get("finished_at") or latest.get("started_at")) if latest else None,
                 "live_activity": live_desc,
                 "owned_files": recent_files,
@@ -3281,6 +3459,8 @@ def _build_mandate_logic_tree(mandate: Dict[str, Any]) -> Dict[str, Any]:
                 "lane": n["lane"],
                 "status": n["status"],
                 "worker_role": n["worker_role"],
+                "worker_model": n["worker_model"],
+                "reasoning_effort": n.get("reasoning_effort") or "",
                 "col": col_of.get(nid, 0),
                 "row": row_of.get(nid, 0.0),
                 "offset_seconds": n["offset_seconds"],
@@ -3469,10 +3649,11 @@ def get_board_snapshot(
         roots = list_registered_roots(include_root=str(p))
         target_paths = [p]
 
+    codex_src = inspect_codex_source()
     all_nodes: List[Dict[str, Any]] = []
     all_active: List[Dict[str, Any]] = []
     for tp in target_paths:
-        n_list, a_list = _load_nodes_from_root(tp)
+        n_list, a_list = _load_nodes_from_root(tp, codex_src)
         all_nodes.extend(n_list)
         all_active.extend(a_list)
 
@@ -3492,7 +3673,7 @@ def get_board_snapshot(
     if len(all_nodes) > max_nodes:
         all_nodes = all_nodes[-max_nodes:]
 
-    roster, collab_summary = _build_division_summary(all_nodes, all_active)
+    roster, collab_summary = _build_division_summary(all_nodes, all_active, codex_src)
     aitp_telemetry = _build_aitp_telemetry(all_nodes, all_active)
 
     mandates_map: Dict[str, Dict[str, Any]] = {}
@@ -3554,6 +3735,11 @@ def get_board_snapshot(
         "generated_at": utc_now(),
         "selected_root": selected,
         "roots": roots,
+        "codex_source": codex_src,
+        "gemini_default": {
+            "model": DEFAULT_GEMINI_MODEL,
+            "reasoning_effort": DEFAULT_GEMINI_EFFORT,
+        },
         "active_count": len(all_active),
         "active_runs": all_active,
         "total_nodes": len(all_nodes),

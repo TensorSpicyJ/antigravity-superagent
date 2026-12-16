@@ -57,6 +57,7 @@ interface ActiveRun {
   mandate_id: string;
   worker_role: string;
   worker_model: string;
+  reasoning_effort?: string;
   cwd: string;
   started_at: string;
   elapsed_seconds: number;
@@ -64,6 +65,20 @@ interface ActiveRun {
   live_action?: string;
   recent_actions?: string[];
   aitp_skills?: string[];
+}
+
+interface CodexSourceInfo {
+  provider: string;
+  auth_mode: string;
+  base_url: string;
+  wire_api: string;
+  default_model: string;
+  default_reasoning_effort: string;
+  service_tier?: string;
+  context_window?: number;
+  cli_version?: string;
+  cli_bin?: string;
+  source_label: string;
 }
 
 interface SuperagentNode {
@@ -88,6 +103,7 @@ interface SuperagentNode {
   substeps?: SubStep[];
   worker_role: string;
   worker_model: string;
+  reasoning_effort?: string;
   sandbox?: string | null;
   cwd: string;
   started_at: string;
@@ -119,6 +135,8 @@ interface DagNodeCoord {
   lane: string;
   status: string;
   worker_role: string;
+  worker_model?: string;
+  reasoning_effort?: string;
   col: number;
   row: number;
   offset_seconds: number;
@@ -145,6 +163,10 @@ interface RosterLane {
   lane: string;
   title: string;
   engine: string;
+  default_model?: string;
+  default_effort?: string;
+  latest_model?: string;
+  latest_effort?: string;
   charter: string;
   authority: string;
   handoff_to: string;
@@ -223,6 +245,8 @@ interface BoardSnapshot {
   generated_at: string;
   selected_root: string;
   roots: Array<{ path: string; label: string; updated_at: string }>;
+  codex_source?: CodexSourceInfo;
+  gemini_default?: { model: string; reasoning_effort: string };
   active_count: number;
   active_runs: ActiveRun[];
   total_nodes: number;
@@ -289,19 +313,22 @@ const state: {
   toastText: null,
 };
 
-const app = new App({ name: '反重力 Superagent', version: '0.8.0' }, {});
+const app = new App({ name: '反重力 Superagent', version: '0.9.0' }, {});
 const nodeLookup = new Map<string, SuperagentNode>();
 const sideToolLookup = new Map<string, { node: SuperagentNode; tool: SideToolBlock }>();
 
 function computeFingerprint(snap: BoardSnapshot): string {
   const activeKey = (snap.active_runs || [])
-    .map((a) => `${a.id}:${a.event_count || 0}:${a.live_action || ''}`)
+    .map((a) => `${a.id}:${a.event_count || 0}:${a.live_action || ''}:${a.worker_model || ''}:${a.reasoning_effort || ''}`)
     .join('|');
   const mandateKey = (snap.mandates || [])
     .map(
       (m) =>
         `${m.group_key}:${m.nodes
-          .map((n) => `${n.id}:${n.status}:${(n.side_tools || []).length}:${n.outcome_line || ''}`)
+          .map(
+            (n) =>
+              `${n.id}:${n.status}:${n.worker_model || ''}:${n.reasoning_effort || ''}:${(n.side_tools || []).length}:${n.outcome_line || ''}`,
+          )
           .join(',')}`,
     )
     .join('||');
@@ -429,7 +456,7 @@ async function attachNodeToChat(node: SuperagentNode) {
   if (!state.canUpdateContext) return;
   const text = [
     `[Superagent ${node.mandate_id} / ${node.id}]`,
-    `Role: ${node.worker_role} (${node.worker_model}) | Status: ${node.status}`,
+    `Role: ${node.worker_role} | Model: ${node.worker_model} (effort: ${node.reasoning_effort || 'high'}) | Status: ${node.status}`,
     `Goal: ${node.goal_line || ''}`,
     `Outcome: ${node.outcome_line || ''}`,
     `AITP: ${(node.aitp_skills || []).join(', ')}`,
@@ -471,11 +498,11 @@ function shortBlockLabel(n: SuperagentNode): string {
   if (n.status === 'working') return '运行中';
   switch (n.kind) {
     case 'mandate':
-      return 'Gemini·授权';
+      return 'Gemini·路由';
     case 'gemini_ticket':
-      return n.edge_kind === 'repair' || n.id.includes('-R') ? 'Gemini·返修' : 'Gemini·推演';
+      return n.edge_kind === 'repair' || n.id.includes('-R') ? 'Gemini·返修' : 'Gemini·文献/讲义';
     case 'ticket':
-      return 'Codex·计算';
+      return 'Codex·推演/计算';
     case 'ticket_reply':
       return 'Codex·自修';
     case 'fast_path_gate':
@@ -487,6 +514,40 @@ function shortBlockLabel(n: SuperagentNode): string {
     default:
       return n.kind;
   }
+}
+
+function modelPillClass(model: string, kind = ''): string {
+  const low = (model || '').toLowerCase();
+  if (kind === 'fast_path_gate' || low.includes('0-llm') || low.includes('deterministic')) return 'mp-det';
+  if (low.includes('gemini')) return 'mp-gemini';
+  return 'mp-codex';
+}
+
+function normalizeEffortKey(effort?: string, kind = ''): string {
+  const e = (effort || '').trim().toLowerCase();
+  if (kind === 'fast_path_gate' || e === 'deterministic' || e === '0-llm') return 'deterministic';
+  if (e === 'xhigh' || e === 'high' || e === 'medium' || e === 'low') return e;
+  return e || 'high';
+}
+
+function formatEffortBadge(effort?: string, kind = ''): string {
+  const k = normalizeEffortKey(effort, kind);
+  if (k === 'deterministic') return '确定性·无推理';
+  return `思考:${k}`;
+}
+
+function buildCodexSourceTip(cs?: CodexSourceInfo): string {
+  if (!cs) return '';
+  const ctxK = cs.context_window ? `${Math.round(cs.context_window / 1000)}K` : '—';
+  return [
+    `Codex 接入源: ${cs.source_label}`,
+    `后端端点: ${cs.base_url || 'default'} (wire: ${cs.wire_api || 'responses'})`,
+    `认证模式: ${cs.auth_mode}${cs.service_tier ? ` · tier=${cs.service_tier}` : ''}`,
+    `默认模型与思考强度: ${cs.default_model} · ${cs.default_reasoning_effort} (${ctxK} ctx)`,
+    cs.cli_version || cs.cli_bin ? `本地 CLI: ${cs.cli_bin || 'codex'} (${cs.cli_version || ''})` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
 }
 
 function outcomeToneClass(n: SuperagentNode): string {
@@ -556,6 +617,8 @@ function renderActiveLiveStrip(snap: BoardSnapshot): string {
               <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
                 <span class="dot dot-gemini"></span>
                 <strong>实时运行: ${escapeHtml(act.id)}</strong>
+                <span class="model-pill ${modelPillClass(act.worker_model, act.kind)}">${escapeHtml(act.worker_model)}</span>
+                <span class="effort-pill ef-${escapeHtml(normalizeEffortKey(act.reasoning_effort, act.kind))}">${escapeHtml(formatEffortBadge(act.reasoning_effort, act.kind))}</span>
                 <span class="status-chip">${escapeHtml(act.worker_role)} · ${escapeHtml(act.mandate_id)}</span>
               </div>
               <span class="status-chip" data-started-at="${escapeHtml(act.started_at)}">
@@ -587,15 +650,15 @@ function renderVerticalTimeTreeCanvas(snap: BoardSnapshot): string {
   const orderedMandates = state.chronologicalTasks ? [...mandatesRaw].reverse() : mandatesRaw;
 
   const railW = 58;
-  const blockW = 212;
-  const blockH = 88;
+  const blockW = 226;
+  const blockH = 104;
   const sideWireW = 12;
-  const sideBlockW = 90;
+  const sideBlockW = 92;
   const sideBlockH = 19;
   const sideGapY = 3;
   const unitW = state.showSideTools ? blockW + sideWireW + sideBlockW : blockW;
-  const laneGapX = state.showSideTools ? 330 : 230;
-  const baseLevelStepY = 114;
+  const laneGapX = state.showSideTools ? 346 : 244;
+  const baseLevelStepY = 130;
 
   const maxBranches = Math.max(
     1,
@@ -687,8 +750,11 @@ function renderVerticalTimeTreeCanvas(snap: BoardSnapshot): string {
       const goalText = fullNode.goal_line || fullNode.mandate_summary || fullNode.worker_role;
       const outcomeText = fullNode.outcome_line || '';
       const outCls = outcomeToneClass(fullNode);
+      const effKey = normalizeEffortKey(fullNode.reasoning_effort, fullNode.kind);
+      const effLabel = formatEffortBadge(fullNode.reasoning_effort, fullNode.kind);
+      const mpCls = modelPillClass(fullNode.worker_model, fullNode.kind);
 
-      // 1) Main Process Node Block (1-sentence work/goal + concise outcome bar)
+      // 1) Main Process Node Block (Concrete Model + Thinking Effort + 1-sentence goal + concise outcome)
       htmlItems.push(`
         <div
           class="graph-block lane-${escapeHtml(fullNode.lane)} st-${escapeHtml(fullNode.status)} ${isSel ? 'selected' : ''} ${dimmed ? 'dimmed' : ''}"
@@ -705,6 +771,10 @@ function renderVerticalTimeTreeCanvas(snap: BoardSnapshot): string {
               <span class="blk-dur" ${fullNode.status === 'working' ? `data-started-at="${escapeHtml(fullNode.started_at)}"` : ''}>${escapeHtml(durLabel)}</span>
               <span class="blk-status-dot bsd-${escapeHtml(fullNode.status)}"></span>
             </div>
+          </div>
+          <div class="blk-model-row">
+            <span class="model-pill ${mpCls}">${escapeHtml(fullNode.worker_model)}</span>
+            <span class="effort-pill ef-${escapeHtml(effKey)}">${escapeHtml(effLabel)}</span>
           </div>
           <div class="blk-goal">${escapeHtml(goalText)}</div>
           ${
@@ -926,8 +996,12 @@ function buildNodeHoverHtml(n: SuperagentNode): string {
       </div>
       <span class="badge badge-${escapeHtml(n.status)}">${escapeHtml(n.status.replace(/_/g, ' '))}</span>
     </div>
-    <div style="font-size:10.5px;color:var(--text-tertiary);font-family:var(--mono)">
-      🕒 ${escapeHtml(n.wall_time || '—')} (${escapeHtml(formatOffset(n.offset_seconds))}) · ⏱ ${n.duration_seconds || 0}s · 模型: ${escapeHtml(n.worker_model)}
+    <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap">
+      <span class="model-pill ${modelPillClass(n.worker_model, n.kind)}">${escapeHtml(n.worker_model)}</span>
+      <span class="effort-pill ef-${escapeHtml(normalizeEffortKey(n.reasoning_effort, n.kind))}">${escapeHtml(formatEffortBadge(n.reasoning_effort, n.kind))}</span>
+      <span style="font-size:10.2px;color:var(--text-tertiary);font-family:var(--mono)">
+        🕒 ${escapeHtml(n.wall_time || '—')} (${escapeHtml(formatOffset(n.offset_seconds))}) · ⏱ ${n.duration_seconds || 0}s
+      </span>
     </div>
     ${n.goal_line ? `<div class="hc-summary"><strong style="color:var(--text-primary)">目标:</strong> ${escapeHtml(n.goal_line)}</div>` : ''}
     ${n.outcome_line ? `<div class="hc-summary"><strong style="color:var(--ok)">结论/产出:</strong> ${escapeHtml(n.outcome_line)}</div>` : ''}
@@ -965,6 +1039,9 @@ function buildSideToolHoverHtml(n: SuperagentNode, tool: SideToolBlock): string 
 
 function renderDivisionTab(snap: BoardSnapshot): string {
   const cs = snap.collab_summary;
+  const csrc = snap.codex_source;
+  const gdef = snap.gemini_default || { model: 'gemini-3.1-pro', reasoning_effort: 'high' };
+  const ctxLabel = csrc?.context_window ? `${Math.round(csrc.context_window / 1000)}K ctx` : '';
   return `
     <section class="panel-box">
       <div class="baton-box">
@@ -972,8 +1049,29 @@ function renderDivisionTab(snap: BoardSnapshot): string {
         <div style="color:var(--text-secondary)"><strong>下一步交接:</strong> ${escapeHtml(cs.next_handoff)}</div>
       </div>
 
+      ${
+        csrc
+          ? `<div class="source-box">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+                <div>
+                  <strong style="color:#ddd6fe">🔌 Codex 接入源:</strong>
+                  <span>${escapeHtml(csrc.source_label)}</span>
+                  <span class="model-pill mp-codex" style="margin-left:5px">${escapeHtml(csrc.default_model)}</span>
+                  <span class="effort-pill ef-${escapeHtml(normalizeEffortKey(csrc.default_reasoning_effort))}" style="margin-left:3px">默认思考:${escapeHtml(csrc.default_reasoning_effort)}</span>
+                </div>
+                <span style="font-family:var(--mono);font-size:10px;color:var(--text-secondary)">
+                  ${escapeHtml(csrc.cli_version || 'codex-cli')} · ${escapeHtml(ctxLabel)}
+                </span>
+              </div>
+              <div style="font-family:var(--mono);font-size:10px;color:var(--text-secondary)">
+                endpoint: ${escapeHtml(csrc.base_url || 'default')} (wire: ${escapeHtml(csrc.wire_api || 'responses')}, auth: ${escapeHtml(csrc.auth_mode)}) ｜ Gemini 主控默认: ${escapeHtml(gdef.model)} (思考:${escapeHtml(gdef.reasoning_effort)})
+              </div>
+            </div>`
+          : ''
+      }
+
       <div class="panel-head">
-        <div class="panel-title">⚡ 异构多 Agent 5 角色分工状态矩阵</div>
+        <div class="panel-title">⚡ 异构多 Agent 5 角色分工状态矩阵（Codex 数理推理主力化）</div>
         <div class="panel-sub">
           总耗时 ${cs.total_duration_seconds}s · Token ${formatTokens(cs.total_tokens)} · 越权拦截 ${cs.authority_violations_count === 0 ? '0 (CLEAN)' : `${cs.authority_violations_count} 告警`}
         </div>
@@ -986,8 +1084,8 @@ function renderDivisionTab(snap: BoardSnapshot): string {
           <div class="split-seg-verify" style="width:${cs.verify_pct || 0}%"></div>
         </div>
         <div class="split-legend">
-          <span><strong style="color:var(--gemini)">● Gemini 主控/理论:</strong> ${cs.gemini_runs || 0} 步 (${cs.gemini_pct || 0}%)</span>
-          <span><strong style="color:var(--codex)">● Codex 计算/证明:</strong> ${cs.codex_compute_runs || 0} 步 (${cs.codex_pct || 0}%)</span>
+          <span><strong style="color:var(--gemini)">● Gemini 路由/文献/讲义:</strong> ${cs.gemini_runs || 0} 步 (${cs.gemini_pct || 0}%)</span>
+          <span><strong style="color:var(--codex)">● Codex 数理推演/计算主力:</strong> ${cs.codex_compute_runs || 0} 步 (${cs.codex_pct || 0}%)</span>
           <span><strong style="color:var(--ok)">● 零LLM门控 + 独立盲审:</strong> ${cs.verify_and_gate_runs || 0} 步 (${cs.verify_pct || 0}%)</span>
         </div>
       </div>
@@ -1005,6 +1103,14 @@ function renderDivisionTab(snap: BoardSnapshot): string {
                 <span class="engine-tag ${engineBadgeClass(r.engine)}">${escapeHtml(r.engine)}</span>
                 <span class="role-authority">${escapeHtml(r.authority)}</span>
               </div>
+              ${
+                r.default_model
+                  ? `<div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap">
+                      <span class="model-pill ${modelPillClass(r.default_model, r.lane === 'fast_path' ? 'fast_path_gate' : '')}">${escapeHtml(r.default_model)}</span>
+                      <span class="effort-pill ef-${escapeHtml(normalizeEffortKey(r.latest_effort || r.default_effort, r.lane === 'fast_path' ? 'fast_path_gate' : ''))}">${escapeHtml(r.default_effort === 'deterministic' ? '确定性·无推理' : `思考:${r.default_effort || 'high'}`)}</span>
+                    </div>`
+                  : ''
+              }
               <div class="role-charter">${escapeHtml(r.charter)}</div>
               <div class="role-live">${escapeHtml(r.live_activity ? `最近: ${r.live_activity}` : '尚无该角色执行记录')}</div>
               ${
@@ -1148,6 +1254,8 @@ function renderLedgerTab(snap: BoardSnapshot): string {
                   <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
                     <strong style="font-family:var(--mono);color:var(--accent)">${escapeHtml(n.id)}</strong>
                     <span class="badge badge-${escapeHtml(n.status)}">${escapeHtml(n.status.replace(/_/g, ' '))}</span>
+                    <span class="model-pill ${modelPillClass(n.worker_model, n.kind)}">${escapeHtml(n.worker_model)}</span>
+                    <span class="effort-pill ef-${escapeHtml(normalizeEffortKey(n.reasoning_effort, n.kind))}">${escapeHtml(formatEffortBadge(n.reasoning_effort, n.kind))}</span>
                     <strong>${escapeHtml(n.worker_role)}</strong>
                     <span class="status-chip">${escapeHtml(n.mandate_id)} · ${escapeHtml(shortTopic)}</span>
                   </div>
@@ -1217,7 +1325,8 @@ function renderClickDrawer(node: SuperagentNode): string {
 
         <div class="meta-grid">
           <div>时间: <strong>${escapeHtml(node.wall_time || '—')} (${escapeHtml(formatOffset(node.offset_seconds))})</strong></div>
-          <div>模型: <strong>${escapeHtml(node.worker_model)}</strong></div>
+          <div>具体模型: <strong>${escapeHtml(node.worker_model)}</strong></div>
+          <div>思考强度: <strong>${escapeHtml(formatEffortBadge(node.reasoning_effort, node.kind))}</strong></div>
           <div>权限: <strong>${escapeHtml(node.sandbox || 'Router/0-LLM')}</strong></div>
           <div>耗时 / Token: <strong>${node.duration_seconds || 0}s · ${formatTokens(node.tokens)}</strong></div>
           <div>AITP: <strong>${escapeHtml((node.aitp_skills || []).join(', ') || '—')}</strong></div>
@@ -1352,13 +1461,13 @@ function renderHomepageLegend(snap: BoardSnapshot): string {
               r.lane === 'router'
                 ? 'Router'
                 : r.lane === 'gemini_worker'
-                  ? 'Gemini理论'
+                  ? 'Gemini文献'
                   : r.lane === 'codex_worker'
-                    ? 'Codex计算'
+                    ? 'Codex推理主力'
                     : r.lane === 'fast_path'
                       ? '0-LLM门控'
                       : 'Codex盲审';
-            const tip = `${r.title} [${r.engine}]\n权限: ${r.authority}\n职责: ${r.charter}\n累计: ${r.total_runs} 次 (通过 ${r.pass_count})${r.live_activity ? `\n最近: ${r.live_activity}` : ''}`;
+            const tip = `${r.title} [${r.default_model || r.engine} · 思考:${r.default_effort || 'high'}]\n权限: ${r.authority}\n职责: ${r.charter}\n累计: ${r.total_runs} 次 (通过 ${r.pass_count})${r.live_activity ? `\n最近: ${r.live_activity}` : ''}`;
             return `<span class="mini-pill ${r.total_runs > 0 ? 'has-calls' : ''} ${state.laneFilter === r.lane ? 'selected' : ''}" data-lane="${escapeHtml(r.lane)}" data-hover-tip="${escapeHtml(tip)}"><span class="dot ${dotCls}"></span>${escapeHtml(shortRole)} ${r.total_runs}</span>`;
           })
           .join('')}
@@ -1413,6 +1522,11 @@ function render() {
           <span class="status-chip">
             ${snap.active_count > 0 ? `实时运行中 (${snap.active_count})` : `${snap.mandates.length} 任务 · ${snap.total_nodes} 节点`}
           </span>
+          ${
+            snap.codex_source
+              ? `<span class="source-chip" data-hover-tip="${escapeHtml(buildCodexSourceTip(snap.codex_source))}">🔌 Codex: ChatGPT直连 · ${escapeHtml(snap.codex_source.default_model)} (${escapeHtml(snap.codex_source.default_reasoning_effort)})</span>`
+              : ''
+          }
         </div>
         <div class="controls">
           <select id="root-select" title="课题筛选">

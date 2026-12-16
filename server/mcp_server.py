@@ -35,7 +35,7 @@ import engine  # noqa: E402
 
 SERVER_INFO = {
     "name": "codex-superagent",
-    "version": "0.8.0",
+    "version": "0.9.0",
 }
 
 SUPPORTED_PROTOCOL_VERSIONS = (
@@ -119,7 +119,12 @@ TOOLS: List[Dict[str, Any]] = [
                     "description": "Optional list of upstream step IDs (e.g. ['V-01', 'V-02'] for a multi-branch integration merge).",
                 },
                 "worker_role": {"type": "string", "default": "Router (Gemini)"},
-                "worker_model": {"type": "string", "default": "gemini"},
+                "worker_model": {"type": "string", "default": "gemini-3.1-pro"},
+                "reasoning_effort": {
+                    "type": "string",
+                    "enum": ["low", "medium", "high", "xhigh", "deterministic"],
+                    "description": "Concrete thinking/reasoning effort level for display on the process tree block.",
+                },
                 "status": {
                     "type": "string",
                     "enum": ["active", "done", "blocked", "needs_human"],
