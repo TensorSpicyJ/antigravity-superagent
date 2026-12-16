@@ -67,6 +67,23 @@ interface ActiveRun {
   aitp_skills?: string[];
 }
 
+interface CodexModelSpec {
+  slug: string;
+  display_name: string;
+  default_effort: string;
+  efforts: string[];
+  description?: string;
+  is_configured_default?: boolean;
+}
+
+interface GeminiModelSpec {
+  slug: string;
+  display_name: string;
+  tier: string;
+  efforts: string[];
+  role_fit: string;
+}
+
 interface CodexSourceInfo {
   provider: string;
   auth_mode: string;
@@ -79,6 +96,7 @@ interface CodexSourceInfo {
   cli_version?: string;
   cli_bin?: string;
   source_label: string;
+  available_models?: CodexModelSpec[];
 }
 
 interface SuperagentNode {
@@ -246,7 +264,7 @@ interface BoardSnapshot {
   selected_root: string;
   roots: Array<{ path: string; label: string; updated_at: string }>;
   codex_source?: CodexSourceInfo;
-  gemini_default?: { model: string; reasoning_effort: string };
+  gemini_default?: { model: string; reasoning_effort: string; fleet?: GeminiModelSpec[] };
   active_count: number;
   active_runs: ActiveRun[];
   total_nodes: number;
@@ -313,7 +331,7 @@ const state: {
   toastText: null,
 };
 
-const app = new App({ name: '反重力 Superagent', version: '0.9.0' }, {});
+const app = new App({ name: '反重力 Superagent', version: '0.9.1' }, {});
 const nodeLookup = new Map<string, SuperagentNode>();
 const sideToolLookup = new Map<string, { node: SuperagentNode; tool: SideToolBlock }>();
 
@@ -526,7 +544,7 @@ function modelPillClass(model: string, kind = ''): string {
 function normalizeEffortKey(effort?: string, kind = ''): string {
   const e = (effort || '').trim().toLowerCase();
   if (kind === 'fast_path_gate' || e === 'deterministic' || e === '0-llm') return 'deterministic';
-  if (e === 'xhigh' || e === 'high' || e === 'medium' || e === 'low') return e;
+  if (e === 'ultra' || e === 'max' || e === 'xhigh' || e === 'high' || e === 'medium' || e === 'low') return e;
   return e || 'high';
 }
 
@@ -539,11 +557,13 @@ function formatEffortBadge(effort?: string, kind = ''): string {
 function buildCodexSourceTip(cs?: CodexSourceInfo): string {
   if (!cs) return '';
   const ctxK = cs.context_window ? `${Math.round(cs.context_window / 1000)}K` : '—';
+  const fleetSlugs = (cs.available_models || []).slice(0, 6).map((m) => m.slug).join(', ');
   return [
     `Codex 接入源: ${cs.source_label}`,
     `后端端点: ${cs.base_url || 'default'} (wire: ${cs.wire_api || 'responses'})`,
     `认证模式: ${cs.auth_mode}${cs.service_tier ? ` · tier=${cs.service_tier}` : ''}`,
-    `默认模型与思考强度: ${cs.default_model} · ${cs.default_reasoning_effort} (${ctxK} ctx)`,
+    `config.toml 默认: ${cs.default_model} · ${cs.default_reasoning_effort} (${ctxK} ctx)`,
+    fleetSlugs ? `可用模型矩阵 (${(cs.available_models || []).length}): ${fleetSlugs}` : '',
     cs.cli_version || cs.cli_bin ? `本地 CLI: ${cs.cli_bin || 'codex'} (${cs.cli_version || ''})` : '',
   ]
     .filter(Boolean)
@@ -1040,8 +1060,10 @@ function buildSideToolHoverHtml(n: SuperagentNode, tool: SideToolBlock): string 
 function renderDivisionTab(snap: BoardSnapshot): string {
   const cs = snap.collab_summary;
   const csrc = snap.codex_source;
-  const gdef = snap.gemini_default || { model: 'gemini-3.1-pro', reasoning_effort: 'high' };
+  const gdef = snap.gemini_default || { model: 'gemini-4-neon', reasoning_effort: 'high', fleet: [] };
   const ctxLabel = csrc?.context_window ? `${Math.round(csrc.context_window / 1000)}K ctx` : '';
+  const codexFleet = (csrc?.available_models || []).slice(0, 6);
+  const geminiFleet = gdef.fleet || [];
   return `
     <section class="panel-box">
       <div class="baton-box">
@@ -1056,7 +1078,7 @@ function renderDivisionTab(snap: BoardSnapshot): string {
                 <div>
                   <strong style="color:#ddd6fe">🔌 Codex 接入源:</strong>
                   <span>${escapeHtml(csrc.source_label)}</span>
-                  <span class="model-pill mp-codex" style="margin-left:5px">${escapeHtml(csrc.default_model)}</span>
+                  <span class="model-pill mp-codex" style="margin-left:5px">config默认: ${escapeHtml(csrc.default_model)}</span>
                   <span class="effort-pill ef-${escapeHtml(normalizeEffortKey(csrc.default_reasoning_effort))}" style="margin-left:3px">默认思考:${escapeHtml(csrc.default_reasoning_effort)}</span>
                 </div>
                 <span style="font-family:var(--mono);font-size:10px;color:var(--text-secondary)">
@@ -1064,8 +1086,34 @@ function renderDivisionTab(snap: BoardSnapshot): string {
                 </span>
               </div>
               <div style="font-family:var(--mono);font-size:10px;color:var(--text-secondary)">
-                endpoint: ${escapeHtml(csrc.base_url || 'default')} (wire: ${escapeHtml(csrc.wire_api || 'responses')}, auth: ${escapeHtml(csrc.auth_mode)}) ｜ Gemini 主控默认: ${escapeHtml(gdef.model)} (思考:${escapeHtml(gdef.reasoning_effort)})
+                endpoint: ${escapeHtml(csrc.base_url || 'default')} (wire: ${escapeHtml(csrc.wire_api || 'responses')}, auth: ${escapeHtml(csrc.auth_mode)})
               </div>
+              ${
+                codexFleet.length > 0
+                  ? `<div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;padding-top:2px">
+                      <span style="font-size:10.2px;color:var(--text-secondary)">Codex 可选梯队 (${(csrc.available_models || []).length}):</span>
+                      ${codexFleet
+                        .map(
+                          (cm) =>
+                            `<span class="model-pill mp-codex" data-hover-tip="${escapeHtml(`${cm.display_name} (${cm.slug})\n${cm.description || ''}\n支持思考档位: ${cm.efforts.join(' / ')}`)}">${escapeHtml(cm.slug)}${cm.is_configured_default ? '★' : ''}</span>`,
+                        )
+                        .join('')}
+                    </div>`
+                  : ''
+              }
+              ${
+                geminiFleet.length > 0
+                  ? `<div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;padding-top:1px">
+                      <span style="font-size:10.2px;color:var(--text-secondary)">Gemini 4 可选梯队:</span>
+                      ${geminiFleet
+                        .map(
+                          (gm) =>
+                            `<span class="model-pill mp-gemini" data-hover-tip="${escapeHtml(`${gm.display_name} [${gm.tier}]\n定位: ${gm.role_fit}\n支持思考档位: ${gm.efforts.join(' / ')}`)}">${escapeHtml(gm.slug)}</span>`,
+                        )
+                        .join('')}
+                    </div>`
+                  : ''
+              }
             </div>`
           : ''
       }

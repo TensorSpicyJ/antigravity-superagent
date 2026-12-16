@@ -35,7 +35,7 @@ import engine  # noqa: E402
 
 SERVER_INFO = {
     "name": "codex-superagent",
-    "version": "0.9.0",
+    "version": "0.9.1",
 }
 
 SUPPORTED_PROTOCOL_VERSIONS = (
@@ -181,8 +181,14 @@ TOOLS: List[Dict[str, Any]] = [
                     "enum": ["read-only", "workspace-write"],
                     "default": "read-only",
                 },
-                "model": {"type": "string"},
-                "reasoning_effort": {"type": "string", "enum": ["low", "medium", "high", "xhigh"]},
+                "model": {
+                    "type": "string",
+                    "description": "Explicit Codex model slug (e.g. 'gpt-6.3-astra' for hard theory/proofs, 'gpt-6.2-sol' for fast coding/numerics, 'gpt-6.1-terra' for visual, 'gpt-6-luna' for lightweight). Omit to use ~/.codex/config.toml default.",
+                },
+                "reasoning_effort": {
+                    "type": "string",
+                    "enum": ["low", "medium", "high", "xhigh", "max", "ultra"],
+                },
                 "allowed_paths": {"type": "array", "items": {"type": "string"}},
                 "forbidden_paths": {"type": "array", "items": {"type": "string"}},
                 "done_criteria": {"type": "array", "items": {"type": "string"}},
@@ -240,8 +246,15 @@ TOOLS: List[Dict[str, Any]] = [
                 "domain": {"type": "string", "default": "theoretical physics & scientific computing"},
                 "extra_criteria": {"type": "array", "items": {"type": "string"}},
                 "aitp_skills": {"type": "array", "items": {"type": "string"}},
-                "model": {"type": "string"},
-                "reasoning_effort": {"type": "string", "enum": ["low", "medium", "high", "xhigh"], "default": "high"},
+                "model": {
+                    "type": "string",
+                    "description": "Explicit reviewer model slug (recommended: 'gpt-6.3-astra' for Tier-3 milestone audits). Omit to use config.toml default.",
+                },
+                "reasoning_effort": {
+                    "type": "string",
+                    "enum": ["low", "medium", "high", "xhigh", "max", "ultra"],
+                    "default": "high",
+                },
                 "timeout_seconds": {"type": "integer", "default": 600},
                 "spill_root": {"type": "string"},
             },

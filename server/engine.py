@@ -57,8 +57,39 @@ def _default_skills_dir() -> str:
 DEFAULT_CODEX_BIN = _resolve_codex_bin()
 DEFAULT_SPILL_ROOT = _default_spill_root()
 DEFAULT_SKILLS_DIR = _default_skills_dir()
-DEFAULT_GEMINI_MODEL = os.environ.get("SUPERAGENT_GEMINI_MODEL", "gemini-3.1-pro")
+DEFAULT_GEMINI_MODEL = os.environ.get("SUPERAGENT_GEMINI_MODEL", "gemini-4-neon")
 DEFAULT_GEMINI_EFFORT = os.environ.get("SUPERAGENT_GEMINI_EFFORT", "high")
+
+GEMINI_MODEL_FLEET: List[Dict[str, Any]] = [
+    {
+        "slug": "gemini-4-neon",
+        "display_name": "Gemini 4 Neon",
+        "tier": "pro / flagship",
+        "efforts": ["low", "medium", "high", "xhigh"],
+        "role_fit": "Router 主控规划、物理图像共创、跨分支总装回写 research.md",
+    },
+    {
+        "slug": "gemini-4-carbon",
+        "display_name": "Gemini 4 Carbon",
+        "tier": "pro / frontier",
+        "efforts": ["low", "medium", "high"],
+        "role_fit": "重度长文献精读综合、跨课题知识对齐 (subagent Model='pro')",
+    },
+    {
+        "slug": "gemini-4-hydrogen",
+        "display_name": "Gemini 4 Hydrogen",
+        "tier": "flash / fast",
+        "efforts": ["low", "medium", "high", "xhigh"],
+        "role_fit": "高速执行器、多源文献广度扫描、讲义初稿与浏览器检索 (subagent Model='flash')",
+    },
+    {
+        "slug": "gemini-flash-lite",
+        "display_name": "Gemini Flash-Lite",
+        "tier": "flash_lite",
+        "efforts": ["low"],
+        "role_fit": "高频索引清洗、批量格式整理 (subagent Model='flash_lite')",
+    },
+]
 DEFAULT_REGISTRY_PATH = os.environ.get(
     "SUPERAGENT_REGISTRY_PATH",
     str(Path(DEFAULT_SPILL_ROOT) / "roots_registry.json"),
@@ -157,6 +188,50 @@ def inspect_codex_source() -> Dict[str, Any]:
         info["source_label"] = f"{info['provider']} ({info['base_url']})"
     else:
         info["source_label"] = f"{info['provider']} ({info['auth_mode']})"
+
+    # Inspect non-secret ~/.codex/models_cache.json for the full entitled Codex model fleet
+    available_models: List[Dict[str, Any]] = []
+    cache_candidates = [
+        Path.home() / ".codex" / "models_cache.json",
+        Path.home() / "Playground" / "agent-homes" / "codex" / ".codex" / "models_cache.json",
+    ]
+    for mc in cache_candidates:
+        if not mc.exists():
+            continue
+        try:
+            md = json.loads(mc.read_text(encoding="utf-8", errors="replace"))
+            raw_list = md.get("models", []) if isinstance(md, dict) else []
+            for m in raw_list:
+                if not isinstance(m, dict) or m.get("visibility") != "list":
+                    continue
+                slug = str(m.get("slug") or m.get("id") or "").strip()
+                if not slug:
+                    continue
+                effs = [
+                    str(e.get("effort") if isinstance(e, dict) else e)
+                    for e in (m.get("supported_reasoning_levels") or [])
+                    if e
+                ]
+                available_models.append(
+                    {
+                        "slug": slug,
+                        "display_name": str(m.get("display_name") or slug),
+                        "default_effort": str(m.get("default_reasoning_level") or "medium"),
+                        "efforts": effs or ["low", "medium", "high", "xhigh"],
+                        "description": str(m.get("description") or "").strip()[:110],
+                        "is_configured_default": slug == info["default_model"],
+                    }
+                )
+            break
+        except Exception:
+            pass
+    info["available_models"] = available_models
+    info["recommended_routing"] = {
+        "deep_theory_and_review": "gpt-6.3-astra (high / xhigh / max)",
+        "fast_code_and_numerics": "gpt-6.2-sol (medium / high)",
+        "multimodal_visual": "gpt-6.1-terra (medium / high)",
+        "lightweight_batch": "gpt-6-luna (low / medium)",
+    }
     return info
 
 
@@ -184,7 +259,11 @@ def _resolve_model_and_effort(
         effort = re_str if re_str else ("high" if kind == "blind_review" else c_def_e)
         return model, effort
 
-    model = DEFAULT_GEMINI_MODEL if rm_low in ("", "gemini", "antigravity", "default") else rm
+    model = (
+        DEFAULT_GEMINI_MODEL
+        if rm_low in ("", "gemini", "antigravity", "default", "gemini-3.1-pro")
+        else rm
+    )
     effort = re_str if re_str else DEFAULT_GEMINI_EFFORT
     return model, effort
 
@@ -2964,14 +3043,17 @@ def _build_division_summary(
 ) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
     """Build detailed 5-lane division-of-labor cards + global handoff/workload summary."""
     csrc = codex_src or inspect_codex_source()
-    c_mod = str(csrc.get("default_model") or "gpt-5-codex")
+    c_mod = str(csrc.get("default_model") or "gpt-6.2-sol")
     c_eff = str(csrc.get("default_reasoning_effort") or "high")
+    avail_slugs = {m.get("slug") for m in (csrc.get("available_models") or [])}
+    theory_codex = "gpt-6.3-astra" if "gpt-6.3-astra" in avail_slugs else c_mod
+    code_codex = "gpt-6.2-sol" if "gpt-6.2-sol" in avail_slugs else c_mod
     lane_model_defaults: Dict[str, Tuple[str, str]] = {
         "router": (DEFAULT_GEMINI_MODEL, DEFAULT_GEMINI_EFFORT),
-        "codex_worker": (c_mod, f"{c_eff} (推导 high·xhigh / 脚本 medium)"),
-        "gemini_worker": (DEFAULT_GEMINI_MODEL, DEFAULT_GEMINI_EFFORT),
+        "codex_worker": (f"{theory_codex} / {code_codex}", "推导 high·xhigh / 代码 medium"),
+        "gemini_worker": ("gemini-4-hydrogen / carbon", "flash·high / pro·high"),
         "fast_path": ("0-LLM (bash/python)", "deterministic"),
-        "blind_reviewer": (c_mod, "high"),
+        "blind_reviewer": (theory_codex, "high / xhigh"),
     }
     roster: List[Dict[str, Any]] = []
     gemini_runs = 0
@@ -3739,6 +3821,7 @@ def get_board_snapshot(
         "gemini_default": {
             "model": DEFAULT_GEMINI_MODEL,
             "reasoning_effort": DEFAULT_GEMINI_EFFORT,
+            "fleet": GEMINI_MODEL_FLEET,
         },
         "active_count": len(all_active),
         "active_runs": all_active,

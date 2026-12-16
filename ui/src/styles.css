@@ -560,7 +560,9 @@ button.active-toggle {
   background: rgba(255, 255, 255, 0.06);
   border: 1px solid rgba(255, 255, 255, 0.12);
 }
-.effort-pill.ef-xhigh {
+.effort-pill.ef-xhigh,
+.effort-pill.ef-max,
+.effort-pill.ef-ultra {
   color: #f9a8d4;
   background: rgba(244, 114, 182, 0.15);
   border-color: rgba(244, 114, 182, 0.36);

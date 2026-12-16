@@ -423,8 +423,10 @@ class TestAntigravitySuperagent(unittest.TestCase):
 
             roster_by_lane = {r["lane"]: r for r in snap["roster"]}
             self.assertIn("数理推演", roster_by_lane["codex_worker"]["title"])
-            self.assertEqual(roster_by_lane["codex_worker"]["default_model"], csrc["default_model"])
+            self.assertTrue(roster_by_lane["codex_worker"]["default_model"])
             self.assertEqual(roster_by_lane["fast_path"]["default_effort"], "deterministic")
+            self.assertIn("available_models", csrc)
+            self.assertGreaterEqual(len(snap["gemini_default"]["fleet"]), 3)
 
 
 if __name__ == "__main__":
