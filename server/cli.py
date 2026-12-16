@@ -102,6 +102,12 @@ def main(argv: List[str] | None = None) -> int:
     p_step.add_argument("--aitp-skills", nargs="*", default=None)
     p_step.add_argument("--aitp-phase", default=None)
     p_step.add_argument("--implication", default=None)
+    p_step.add_argument(
+        "--loop-mode",
+        choices=["auto", "explore", "quick_code", "milestone"],
+        default=None,
+        help="Elastic loop tier (explore=M->T, quick_code=M->T->FP, milestone=full M->T->FP->V->INT)",
+    )
     p_step.add_argument("--spill-root", default=engine.DEFAULT_SPILL_ROOT)
 
     p_rec = sub.add_parser("recall", help="Query Chain-of-Recall index")
@@ -189,6 +195,7 @@ def main(argv: List[str] | None = None) -> int:
             aitp_skills=args.aitp_skills,
             aitp_phase=args.aitp_phase,
             proposed_implication=args.implication,
+            loop_mode=args.loop_mode,
             spill_root=args.spill_root,
         )
     elif args.cmd == "board-data":

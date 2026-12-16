@@ -272,6 +272,95 @@ class TestAntigravitySuperagent(unittest.TestCase):
             self.assertIn("aitp", sc)
             self.assertIn("roster", sc)
 
+    def test_elastic_loop_tiers_close_without_mandatory_five_steps(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            spill = Path(td) / "runs"
+            os.environ["SUPERAGENT_REGISTRY_PATH"] = str(Path(td) / "roots_registry.json")
+            engine.DEFAULT_REGISTRY_PATH = os.environ["SUPERAGENT_REGISTRY_PATH"]
+
+            # 1) Tier 2 (Explore): 2-step M -> T-GEM closes cleanly without FP or Blind Review
+            engine.record_agent_step(
+                step_id="M-EXP",
+                kind="mandate",
+                mandate_id="M-EXP",
+                loop_mode="explore",
+                summary_text="Quick literature exploration",
+                cwd=td,
+                spill_root=str(spill),
+            )
+            engine.record_agent_step(
+                step_id="T-EXP-01",
+                kind="gemini_ticket",
+                mandate_id="M-EXP",
+                parent_ticket_id="M-EXP",
+                summary_text="Summarized 3 papers",
+                cwd=td,
+                spill_root=str(spill),
+            )
+            snap_exp = engine.get_board_snapshot(spill_root=str(spill), mandate_id="M-EXP")
+            m_exp = snap_exp["mandates"][0]
+            self.assertEqual(m_exp["loop_tier"], "explore")
+            self.assertTrue(m_exp["loop_summary"]["is_closed"])
+            self.assertEqual(m_exp["loop_summary"]["status"], "closed")
+            self.assertIn("2档", snap_exp["collab_summary"]["baton_owner"])
+
+            # 2) Tier 1 (Quick Code): 3-step M -> T -> FP closes cleanly without Blind Review
+            engine.record_agent_step(
+                step_id="M-CODE",
+                kind="mandate",
+                mandate_id="M-CODE",
+                summary_text="Quick script check",
+                cwd=td,
+                spill_root=str(spill),
+            )
+            engine.record_agent_step(
+                step_id="T-CODE-01",
+                kind="gemini_ticket",
+                mandate_id="M-CODE",
+                parent_ticket_id="M-CODE",
+                summary_text="Wrote quick script",
+                cwd=td,
+                spill_root=str(spill),
+            )
+            engine.fast_path_gate(
+                checks=[{"name": "quick_ok", "command": "python3 -c 'assert 2 + 2 == 4'"}],
+                cwd=td,
+                mandate_id="M-CODE",
+                parent_ticket_id="T-CODE-01",
+                gate_id="FP-CODE-01",
+                spill_root=str(spill),
+            )
+            snap_code = engine.get_board_snapshot(spill_root=str(spill), mandate_id="M-CODE")
+            m_code = snap_code["mandates"][0]
+            self.assertEqual(m_code["loop_tier"], "quick_code")
+            self.assertTrue(m_code["loop_summary"]["is_closed"])
+            self.assertEqual(m_code["loop_summary"]["status"], "closed")
+            self.assertIn("1档", snap_code["collab_summary"]["baton_owner"])
+
+            # 3) Explicit Tier 3 (Milestone): remains open after FP until Blind Review / Integration
+            engine.record_agent_step(
+                step_id="M-MS",
+                kind="mandate",
+                mandate_id="M-MS",
+                loop_mode="milestone",
+                summary_text="Main-note theorem milestone",
+                cwd=td,
+                spill_root=str(spill),
+            )
+            engine.fast_path_gate(
+                checks=[{"name": "ms_fp", "command": "python3 -c 'print(1)'"}],
+                cwd=td,
+                mandate_id="M-MS",
+                parent_ticket_id="M-MS",
+                gate_id="FP-MS-01",
+                spill_root=str(spill),
+            )
+            snap_ms = engine.get_board_snapshot(spill_root=str(spill), mandate_id="M-MS")
+            m_ms = snap_ms["mandates"][0]
+            self.assertEqual(m_ms["loop_tier"], "milestone")
+            self.assertFalse(m_ms["loop_summary"]["is_closed"])
+            self.assertEqual(m_ms["loop_summary"]["status"], "partial")
+
 
 if __name__ == "__main__":
     unittest.main()

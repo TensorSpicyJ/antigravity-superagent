@@ -915,11 +915,15 @@ def record_agent_step(
     aitp_skills: Optional[List[str]] = None,
     aitp_phase: Optional[str] = None,
     proposed_implication: Optional[str] = None,
+    loop_mode: Optional[str] = None,
     spill_root: str = DEFAULT_SPILL_ROOT,
 ) -> Dict[str, Any]:
     allowed_kinds = ("mandate", "gemini_ticket", "integration", "note")
     if kind not in allowed_kinds:
         raise ValueError(f"Unsupported step kind '{kind}'; must be one of {allowed_kinds}.")
+    allowed_modes = (None, "", "auto", "explore", "quick_code", "milestone")
+    if loop_mode not in allowed_modes:
+        raise ValueError(f"Unsupported loop_mode '{loop_mode}'; must be auto, explore, quick_code, or milestone.")
 
     prefix_map = {
         "mandate": "M",
@@ -983,6 +987,7 @@ def record_agent_step(
         "changed_files": artifact_list,
         "authority_violations": {"forbidden_hits": [], "out_of_scope_hits": []},
         "proposed_implication": proposed_implication or "",
+        "loop_mode": loop_mode or "",
         "spill_dir": str(run_dir),
         "response_path": str(resp_path),
         "response": summary_text.strip(),
@@ -1008,6 +1013,7 @@ def record_agent_step(
                 "aitp_phase": phase_used,
                 "exit_code": record_summary["exit_code"],
                 "changed_files": artifact_list,
+                "loop_mode": loop_mode or "",
                 "authority_ok": True,
                 "spill_dir": str(run_dir),
                 "response_path": str(resp_path),
@@ -2423,6 +2429,7 @@ def _compact_node(summary: Dict[str, Any], spill_root: Path) -> Dict[str, Any]:
         "aitp_phase": phase_used,
         "mandate_id": summary.get("mandate_id") or "M-00",
         "mandate_summary": summary.get("mandate_summary") or "",
+        "loop_mode": summary.get("loop_mode") or "",
         "parent_ticket_id": summary.get("parent_ticket_id"),
         "parent_ids": raw_parents,
         "substeps": substeps,
@@ -2639,6 +2646,52 @@ def _inspect_research_backbones(cwds: List[str]) -> List[Dict[str, Any]]:
     return backbones
 
 
+LOOP_TIER_CATALOG: List[Dict[str, str]] = [
+    {
+        "tier": "direct",
+        "badge": "0档 · 直通对话",
+        "flow": "主会话直答 / 顺手小改（0 节点，不上树）",
+        "when": "概念讨论、动机对齐、文献索引整理、单文件微调",
+    },
+    {
+        "tier": "quick_code",
+        "badge": "1档 · 代码门控闭环",
+        "flow": "M → T → FP（失败则打回自修，免盲审 V）",
+        "when": "写脚本跑数据、画图、日常编码调试与确定性校验",
+    },
+    {
+        "tier": "explore",
+        "badge": "2档 · 轻量探索闭环",
+        "flow": "M → T-GEM / T（按需归档，免 FP 与盲审 V）",
+        "when": "多源文献梳理、方案草推、无测试脚本的快速探索",
+    },
+    {
+        "tier": "milestone",
+        "badge": "3档 · 里程碑盲审闭环",
+        "flow": "M → T(可并行) → FP → V(零历史盲审) → [返修] → INT",
+        "when": "仅在新定理、核心判别结论拟正式写入主笔记或论文稿时启用",
+    },
+]
+
+
+def _resolve_mandate_loop_tier(nodes: List[Dict[str, Any]], explicit_mode: str = "") -> Tuple[str, str]:
+    mode = str(explicit_mode or "").strip().lower()
+    if not mode or mode == "auto":
+        for n in nodes:
+            nm = str(n.get("loop_mode") or "").strip().lower()
+            if nm and nm != "auto":
+                mode = nm
+                break
+    has_v_or_int = any(n.get("kind") in ("blind_review", "integration") for n in nodes)
+    has_fp = any(n.get("kind") == "fast_path_gate" for n in nodes)
+
+    if has_v_or_int or mode == "milestone":
+        return "milestone", "3档·里程碑闭环"
+    if has_fp or mode == "quick_code":
+        return "quick_code", "1档·代码门控闭环"
+    return "explore", "2档·轻量探索闭环"
+
+
 def _build_aitp_telemetry(
     all_nodes: List[Dict[str, Any]],
     all_active: List[Dict[str, Any]],
@@ -2689,16 +2742,16 @@ def _build_aitp_telemetry(
                 entry["last_ts"] = ts
                 entry["last_step_id"] = n["id"]
 
-    # 5-stage AITP Research Cycle progress
+    # Modular on-demand AITP & Superagent capabilities (NOT a mandatory 5-step checklist!)
     stage_specs = [
-        ("memory", "1. 记忆恢复与 Mandate", "aitp-memory", ("mandate",)),
-        ("research", "2. 推演与异构计算", "aitp-research", ("gemini_ticket", "ticket", "ticket_reply")),
-        ("fast_path", "3. 零 LLM 硬门控", "fast_path_gate", ("fast_path_gate",)),
-        ("verify", "4. 跨模型盲审二读", "aitp-verify", ("blind_review",)),
-        ("writing", "5. 主笔记收敛回写", "aitp-writing", ("integration",)),
+        ("memory", "🧭 记忆与立项 (Mandate)", "aitp-memory", ("mandate",), "按需触发：开启需追踪的任务时 (1/2/3档)"),
+        ("research", "⚙️ 推演与实现 (Worker)", "aitp-research", ("gemini_ticket", "ticket", "ticket_reply"), "核心执行：单线或并行拆解工单 (1/2/3档)"),
+        ("fast_path", "⚡ 零LLM硬门控 (Fast Path)", "fast_path_gate", ("fast_path_gate",), "按需挂载：有可执行脚本/测试/编译时 (1/3档)"),
+        ("verify", "🔍 零历史盲审 (Blind Review)", "aitp-verify", ("blind_review",), "重武器按需：仅结论拟入主笔记/论文时 (仅3档)"),
+        ("writing", "📝 主笔记收敛 (Integration)", "aitp-writing", ("integration",), "按需回写：核心结论或研究路线实质改变时"),
     ]
     cycle_stages: List[Dict[str, Any]] = []
-    for st_key, st_title, primary_skill, kinds in stage_specs:
+    for st_key, st_title, primary_skill, kinds, trigger_hint in stage_specs:
         matching = [n for n in all_nodes if n["kind"] in kinds]
         working = [n for n in matching if n["status"] == "working"]
         failed = [n for n in matching if n["status"] in ("fail", "block", "revise", "authority_alert")]
@@ -2716,6 +2769,7 @@ def _build_aitp_telemetry(
                 "stage": st_key,
                 "title": st_title,
                 "primary_skill": primary_skill,
+                "trigger_hint": trigger_hint,
                 "state": st_state,
                 "count": len(matching),
                 "failed_count": len(failed),
@@ -2734,6 +2788,7 @@ def _build_aitp_telemetry(
         "installed_count": sum(1 for s in skill_stats.values() if s["installed"]),
         "invoked_unique_count": invoked_skills,
         "total_skill_invocations": total_invocations,
+        "loop_tiers": LOOP_TIER_CATALOG,
         "cycle_stages": cycle_stages,
         "skills": list(skill_stats.values()),
         "backbones": backbones,
@@ -2818,7 +2873,7 @@ def _build_division_summary(
             }
         )
 
-    # Determine current baton / handoff state from latest node
+    # Determine current baton / handoff state from latest node (elastic loop-tier aware, never nagging!)
     if all_active:
         act = all_active[-1]
         baton_owner = f"🟢 正在运行: {act.get('worker_role', 'Worker')} [{act.get('id')}]"
@@ -2827,33 +2882,53 @@ def _build_division_summary(
         last = all_nodes[-1]
         lk = last["kind"]
         lst = last["status"]
+        same_m_nodes = [
+            n
+            for n in all_nodes
+            if n.get("mandate_id") == last.get("mandate_id") and n.get("spill_root") == last.get("spill_root")
+        ]
+        exp_mode = next(
+            (str(n.get("loop_mode")).lower() for n in same_m_nodes if n.get("loop_mode") and n.get("loop_mode") != "auto"),
+            "",
+        )
         if lk == "mandate":
-            baton_owner = f"⏳ Mandate [{last['id']}] 已锚定，等待派发 Worker 工单"
-            next_handoff = "派发 Gemini 理论工单或 Codex 计算工单 (T-xx)"
+            baton_owner = f"⏳ Mandate [{last['id']}] 已立项，按需派发探索或代码工单"
+            next_handoff = "派发轻量工单 (T-xx)；日常任务无需走满 5 步"
         elif lk in ("ticket", "ticket_reply", "gemini_ticket"):
             if lst == "pass":
-                baton_owner = f"⚡ Worker [{last['id']}] 已产出，等待 Fast Path 硬门控"
-                next_handoff = f"对 [{last['id']}] 运行 fast_path_gate (FP-xx)"
+                if exp_mode == "quick_code":
+                    baton_owner = f"⚡ 代码工单 [{last['id']}] 已产出，待跑 0-LLM 硬门控"
+                    next_handoff = f"对 [{last['id']}] 运行 fast_path_gate (FP-xx) 完成 1档闭环"
+                elif exp_mode == "milestone":
+                    baton_owner = f"⚡ 里程碑工单 [{last['id']}] 已产出，进入核验环节"
+                    next_handoff = f"先运行 fast_path_gate，通过后再发起零历史盲审 (V-xx)"
+                else:
+                    baton_owner = f"✅ 2档轻量探索闭环完成: [{last['id']}] 已交付"
+                    next_handoff = "轻量探索已可直接收尾；若有测试脚本可按需挂 FP 门控 (免盲审)"
             else:
                 baton_owner = f"🔴 Worker [{last['id']}] 异常/受阻"
                 next_handoff = "使用 codex_reply 修复或由 Router 调整方案"
         elif lk == "fast_path_gate":
             if lst == "pass":
-                baton_owner = f"🔍 Fast Path [{last['id']}] 已通过，等待跨模型盲审"
-                next_handoff = "调用 codex_blind_review (V-xx) 进行零历史独立二读"
+                if exp_mode == "milestone":
+                    baton_owner = f"🔍 硬门控 [{last['id']}] 已通过 · 里程碑档继续盲审"
+                    next_handoff = "调用 codex_blind_review (V-xx) 进行零历史独立二读"
+                else:
+                    baton_owner = f"✅ 1档代码门控闭环完成: [{last['id']}] 校验全绿"
+                    next_handoff = "日常代码/数值任务已闭环，无需盲审；仅结论拟正式入主笔记时再按需挂 V-xx"
             else:
                 baton_owner = f"↩️ Fast Path [{last['id']}] 未通过，打回自修中"
                 next_handoff = "通过 codex_reply 把失败日志打回原 Worker 自修"
         elif lk == "blind_review":
             if lst in ("pass", "pass_with_caveats"):
-                baton_owner = f"👑 盲审 [{last['id']}] ({lst}) 完成，交回 Router 整合"
-                next_handoff = "由 Gemini Router 将结论与回溯链写入 research.md (INT-xx)"
+                baton_owner = f"👑 里程碑盲审 [{last['id']}] ({lst}) 放行，可收敛回写"
+                next_handoff = "由 Gemini Router 按需将定论写入主笔记 (INT-xx)"
             else:
-                baton_owner = f"⚠️ 盲审 [{last['id']}] 要求修订 ({lst})"
-                next_handoff = "回到源头修复 blocking/important 问题并重跑 Fast Path"
+                baton_owner = f"⚠️ 盲审 [{last['id']}] 抓出问题 ({lst})"
+                next_handoff = "触发源头返修小闭环修复 blocking/important 项"
         elif lk == "integration":
-            baton_owner = f"✅ 闭环完成: [{last['mandate_id']}] 已由 Router 收敛进 research.md"
-            next_handoff = "可开启下一轮 Mandate 或推进主笔记下一步判别实验"
+            baton_owner = f"✅ 3档里程碑闭环完成: [{last['mandate_id']}] 已收敛回写主笔记"
+            next_handoff = "全套核验与回写已收尾，可自由继续对话或开启下一任务"
         else:
             baton_owner = f"就绪 · 最近步骤 [{last['id']}]"
             next_handoff = "等待新指令"
@@ -3250,12 +3325,15 @@ def _build_mandate_logic_tree(mandate: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _build_mandate_loop_summary(mandate: Dict[str, Any]) -> Dict[str, Any]:
-    """Summarize loop completion, sub-loops closed, and concrete deliverables for a Mandate."""
+    """Summarize elastic loop tier, completion status, sub-loops closed, and deliverables."""
     nodes: List[Dict[str, Any]] = mandate.get("nodes") or []
     cwd = str(mandate.get("cwd") or "")
     mid = str(mandate.get("mandate_id") or "M-00")
+    loop_tier, tier_badge = _resolve_mandate_loop_tier(nodes, str(mandate.get("loop_mode") or ""))
 
     has_working = any(n.get("status") == "working" for n in nodes)
+    has_failure = any(n.get("status") in ("fail", "block", "authority_alert") for n in nodes)
+    worker_nodes = [n for n in nodes if n.get("kind") in ("ticket", "ticket_reply", "gemini_ticket")]
     int_nodes = [n for n in nodes if n.get("kind") == "integration" and n.get("status") == "pass"]
     rev_nodes = [n for n in nodes if n.get("kind") == "blind_review"]
     fp_nodes = [n for n in nodes if n.get("kind") == "fast_path_gate"]
@@ -3268,7 +3346,7 @@ def _build_mandate_loop_summary(mandate: Dict[str, Any]) -> Dict[str, Any]:
             if rel and rel not in deliverables:
                 deliverables.append(rel)
 
-    loops_completed: List[str] = []
+    loops_completed: List[str] = [tier_badge]
     branch_cnt = int(mandate.get("branch_count") or 1)
     if branch_cnt > 1:
         loops_completed.append(f"⑂ {branch_cnt} 支线并行")
@@ -3292,39 +3370,74 @@ def _build_mandate_loop_summary(mandate: Dict[str, Any]) -> Dict[str, Any]:
     elif repair_nodes:
         loops_completed.append(f"⟳ 自修小闭环 ({len(repair_nodes)}轮)")
 
-    if int_nodes:
-        loops_completed.append("✅ 主笔记收敛")
-        last_int = int_nodes[-1]
+    last_n = nodes[-1] if nodes else {}
+    default_conc = _clean_human_line(
+        str(last_n.get("outcome_line") or mandate.get("summary") or "节点已执行完毕"),
+        cwd=cwd,
+        max_len=142,
+    )
+
+    if has_working:
+        act = next((n for n in reversed(nodes) if n.get("status") == "working"), last_n)
         conclusion = _clean_human_line(
-            str(last_int.get("response_preview") or last_int.get("outcome_line") or "闭环成果已并入主笔记 research.md"),
-            cwd=cwd,
-            max_len=145,
-        )
-        is_closed = not has_working
-        status = "working" if has_working else "closed"
-        title = f"🏁 {mid} Loop 闭环小结与成果产出"
-    elif has_working:
-        act = next((n for n in reversed(nodes) if n.get("status") == "working"), nodes[-1])
-        conclusion = _clean_human_line(
-            f"正在执行 {act['id']} ({act['worker_role']})：{act.get('outcome_line') or act.get('goal_line') or ''}",
+            f"正在执行 {act.get('id', '')} ({act.get('worker_role', '')})：{act.get('outcome_line') or act.get('goal_line') or ''}",
             cwd=cwd,
             max_len=135,
         )
         is_closed = False
         status = "working"
-        title = f"⏳ {mid} 实时 Loop 进展"
+        title = f"⏳ {mid} 实时进展 ({tier_badge})"
+    elif loop_tier == "milestone":
+        if int_nodes:
+            loops_completed.append("✅ 主笔记收敛")
+            last_int = int_nodes[-1]
+            conclusion = _clean_human_line(
+                str(last_int.get("response_preview") or last_int.get("outcome_line") or "闭环成果已收敛写入主笔记"),
+                cwd=cwd,
+                max_len=145,
+            )
+            is_closed = True
+            status = "closed"
+            title = f"🏁 {mid} 里程碑闭环小结与成果产出"
+        elif rev_nodes and rev_nodes[-1].get("status") in ("pass", "pass_with_caveats"):
+            conclusion = default_conc
+            is_closed = True
+            status = "closed"
+            title = f"🏁 {mid} 盲审放行小结与成果产出"
+        else:
+            conclusion = default_conc
+            is_closed = False
+            status = "partial"
+            title = f"📌 {mid} 里程碑推进中 (待盲审/回写)"
+    elif loop_tier == "quick_code":
+        if fp_nodes and fp_nodes[-1].get("status") == "pass" and not has_failure:
+            loops_completed.append("✅ 轻量闭环 (免盲审)")
+            conclusion = default_conc
+            is_closed = True
+            status = "closed"
+            title = f"🏁 {mid} 代码门控小闭环完成"
+        else:
+            conclusion = default_conc
+            is_closed = False
+            status = "partial"
+            title = f"↩️ {mid} 代码门控待通过/自修"
     else:
-        last_n = nodes[-1] if nodes else {}
-        conclusion = _clean_human_line(
-            str(last_n.get("outcome_line") or mandate.get("summary") or "阶段节点已执行完毕"),
-            cwd=cwd,
-            max_len=140,
-        )
-        is_closed = bool(rev_nodes and rev_nodes[-1].get("status") in ("pass", "pass_with_caveats"))
-        status = "closed" if is_closed else "partial"
-        title = f"{'🏁' if is_closed else '📌'} {mid} 阶段成果小结"
+        # 2档 · 轻量探索闭环 (explore): closes cleanly right after worker ticket(s) succeed!
+        if worker_nodes and not has_failure:
+            loops_completed.append("✅ 轻量收尾 (免门控/盲审)")
+            conclusion = default_conc
+            is_closed = True
+            status = "closed"
+            title = f"🏁 {mid} 轻量探索小闭环完成"
+        else:
+            conclusion = default_conc
+            is_closed = False
+            status = "partial"
+            title = f"⏳ {mid} 已立项待执行"
 
     return {
+        "loop_tier": loop_tier,
+        "tier_badge": tier_badge,
         "is_closed": is_closed,
         "status": status,
         "title": title,
@@ -3394,6 +3507,7 @@ def get_board_snapshot(
                 "spill_root": n["spill_root"],
                 "cwd": n["cwd"],
                 "summary": "",
+                "loop_mode": "",
                 "nodes": [],
                 "total_duration_seconds": 0.0,
                 "total_tokens": 0,
@@ -3405,6 +3519,8 @@ def get_board_snapshot(
         m["nodes"].append(n)
         if n.get("mandate_summary") and (n["kind"] == "mandate" or not m["summary"]):
             m["summary"] = n["mandate_summary"]
+        if n.get("loop_mode") and (n["kind"] == "mandate" or not m["loop_mode"]):
+            m["loop_mode"] = n["loop_mode"]
         m["total_duration_seconds"] = round(
             m["total_duration_seconds"] + float(n.get("duration_seconds") or 0), 2
         )
@@ -3424,6 +3540,8 @@ def get_board_snapshot(
         m["dag"] = logic["dag"]
         m["branch_count"] = logic["dag"]["branch_count"]
         m["loop_summary"] = _build_mandate_loop_summary(m)
+        m["loop_tier"] = m["loop_summary"]["loop_tier"]
+        m["tier_badge"] = m["loop_summary"]["tier_badge"]
 
     mandates = sorted(mandates_map.values(), key=lambda m: m["updated_at"], reverse=True)
     timeline = sorted(

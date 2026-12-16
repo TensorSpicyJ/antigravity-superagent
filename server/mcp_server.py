@@ -35,7 +35,7 @@ import engine  # noqa: E402
 
 SERVER_INFO = {
     "name": "codex-superagent",
-    "version": "0.2.0",
+    "version": "0.8.0",
 }
 
 SUPPORTED_PROTOCOL_VERSIONS = (
@@ -138,6 +138,16 @@ TOOLS: List[Dict[str, Any]] = [
                     "enum": ["memory", "brainstorm", "research", "verify", "writing", "distill"],
                 },
                 "proposed_implication": {"type": "string"},
+                "loop_mode": {
+                    "type": "string",
+                    "enum": ["auto", "explore", "quick_code", "milestone"],
+                    "description": (
+                        "Elastic loop tier: 'explore' (Tier 2: M->T, skip FP & V), "
+                        "'quick_code' (Tier 1: M->T->FP, skip blind review V), "
+                        "'milestone' (Tier 3: full M->T->FP->V->INT for main-note claims), "
+                        "or 'auto' (default: infer from executed steps without forcing 5 steps)."
+                    ),
+                },
                 "spill_root": {"type": "string"},
             },
         },

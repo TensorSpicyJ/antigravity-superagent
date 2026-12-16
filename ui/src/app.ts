@@ -41,6 +41,8 @@ interface SideToolBlock {
 }
 
 interface LoopSummary {
+  loop_tier?: string;
+  tier_badge?: string;
   is_closed: boolean;
   status: 'closed' | 'working' | 'partial';
   title: string;
@@ -161,10 +163,18 @@ interface CycleStage {
   stage: string;
   title: string;
   primary_skill: string;
+  trigger_hint?: string;
   state: 'working' | 'done' | 'attention' | 'pending';
   count: number;
   failed_count: number;
   latest_id?: string | null;
+}
+
+interface LoopTierSpec {
+  tier: string;
+  badge: string;
+  flow: string;
+  when: string;
 }
 
 interface SkillStat {
@@ -199,6 +209,8 @@ interface MandateGroup {
   nodes: SuperagentNode[];
   dag?: MandateDag;
   branch_count?: number;
+  loop_tier?: string;
+  tier_badge?: string;
   loop_summary?: LoopSummary;
   total_duration_seconds: number;
   total_tokens: number;
@@ -232,6 +244,7 @@ interface BoardSnapshot {
     installed_count: number;
     invoked_unique_count: number;
     total_skill_invocations: number;
+    loop_tiers?: LoopTierSpec[];
     cycle_stages: CycleStage[];
     skills: SkillStat[];
     backbones: BackboneInfo[];
@@ -276,7 +289,7 @@ const state: {
   toastText: null,
 };
 
-const app = new App({ name: '反重力 Superagent', version: '0.7.0' }, {});
+const app = new App({ name: '反重力 Superagent', version: '0.8.0' }, {});
 const nodeLookup = new Map<string, SuperagentNode>();
 const sideToolLookup = new Map<string, { node: SuperagentNode; tool: SideToolBlock }>();
 
@@ -604,11 +617,16 @@ function renderVerticalTimeTreeCanvas(snap: BoardSnapshot): string {
     const taskBranches = Math.ceil((dag.max_row || 0) + 1);
     const xCenterShift = ((maxBranches - taskBranches) * laneGapX) / 2;
 
-    // Task header band
+    // Task header band (shows elastic loop tier badge so lightweight 1/2-tier loops look naturally complete)
     const shortTopic = m.topic_label.replace(/\s*\/\s*runs$/, '');
+    const tierCls = m.loop_tier || m.loop_summary?.loop_tier || 'explore';
+    const tierBadge = m.tier_badge || m.loop_summary?.tier_badge || '';
     htmlItems.push(`
       <div class="task-band" style="top:${cursorY}px">
-        <span><strong>${escapeHtml(m.mandate_id)}</strong> · ${escapeHtml(shortTopic)}</span>
+        <span>
+          <strong>${escapeHtml(m.mandate_id)}</strong> · ${escapeHtml(shortTopic)}
+          ${tierBadge ? `<span class="tier-chip tier-${escapeHtml(tierCls)}">${escapeHtml(tierBadge)}</span>` : ''}
+        </span>
         <span>${m.nodes.length} 节点 · ${m.total_duration_seconds}s</span>
       </div>
     `);
@@ -1020,15 +1038,33 @@ function renderAitpTab(snap: BoardSnapshot): string {
       </div>
 
       <div>
-        <div class="section-label">AITP 5 阶段研究闭环进度（稳态柔和配色）</div>
+        <div class="section-label">四档弹性 Loop 裁剪规则（按需拼装，拒绝死板五步门控）</div>
+        <div class="tiers-grid">
+          ${(aitp.loop_tiers || [])
+            .map(
+              (tr) => `
+              <div class="tier-card tc-${escapeHtml(tr.tier)}">
+                <div style="font-weight:700;font-size:11.5px;color:var(--text-primary)">${escapeHtml(tr.badge)}</div>
+                <div style="font-family:var(--mono);font-size:10px;color:var(--accent)">${escapeHtml(tr.flow)}</div>
+                <div style="font-size:10.6px;color:var(--text-secondary)">${escapeHtml(tr.when)}</div>
+              </div>
+            `,
+            )
+            .join('')}
+        </div>
+      </div>
+
+      <div>
+        <div class="section-label">按需挂载能力模块（非必过关卡，按任务档位自由选用）</div>
         <div class="cycle-track">
           ${(aitp.cycle_stages || [])
             .map(
               (st) => `
               <div class="cycle-step st-${escapeHtml(st.state)}">
                 <div class="cycle-step-title">${escapeHtml(st.title)}</div>
+                ${st.trigger_hint ? `<div style="font-size:10px;color:var(--text-tertiary)">${escapeHtml(st.trigger_hint)}</div>` : ''}
                 <div class="cycle-step-meta">
-                  <span class="badge badge-${escapeHtml(st.state)}">${st.state === 'working' ? '进行中' : st.state === 'done' ? '已完成' : st.state === 'attention' ? '待修订' : '待触发'}</span>
+                  <span class="badge badge-${escapeHtml(st.state)}">${st.state === 'working' ? '运行中' : st.state === 'done' ? '已启用' : st.state === 'attention' ? '待修订' : '按需待命'}</span>
                   <span>${st.count} 步${st.latest_id ? ` · ${escapeHtml(st.latest_id)}` : ''}</span>
                 </div>
               </div>
@@ -1147,8 +1183,8 @@ function renderClickDrawer(node: SuperagentNode): string {
     smartActionLabel = '打回 Codex 自修';
     smartActionPrompt = `Fast Path gate ${node.id} (${node.mandate_id}) failed in ${node.cwd}. Send failure logs via codex_reply for self-repair.`;
   } else if ((node.kind === 'ticket' || node.kind === 'fast_path_gate') && node.status === 'pass') {
-    smartActionLabel = '发起 Codex 独立盲审';
-    smartActionPrompt = `Node ${node.id} (${node.mandate_id}) in ${node.cwd} passed. Run codex_blind_review on its produced files.`;
+    smartActionLabel = '升级为 3档里程碑盲审 (可选)';
+    smartActionPrompt = `Node ${node.id} (${node.mandate_id}) in ${node.cwd} passed. Escalate to Tier-3 milestone codex_blind_review on its produced files.`;
   } else if (node.kind === 'blind_review') {
     smartActionLabel = '由 Router 处理/并入主笔记';
     smartActionPrompt = `Blind review ${node.id} (${node.mandate_id}) returned '${node.verdict}' in ${node.cwd}. Please address any findings or integrate into research.md.`;

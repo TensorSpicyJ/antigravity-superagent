@@ -360,6 +360,31 @@ button.active-toggle {
   color: var(--text-secondary);
 }
 
+.tier-chip {
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  margin-left: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+}
+.tier-chip.tier-explore {
+  color: #7dd3fc;
+  background: rgba(56, 189, 248, 0.12);
+  border-color: rgba(56, 189, 248, 0.32);
+}
+.tier-chip.tier-quick_code {
+  color: #6ee7b7;
+  background: rgba(52, 211, 153, 0.12);
+  border-color: rgba(52, 211, 153, 0.32);
+}
+.tier-chip.tier-milestone {
+  color: #c4b5fd;
+  background: rgba(167, 139, 250, 0.14);
+  border-color: rgba(167, 139, 250, 0.35);
+}
+
 /* Main Process Node Block (1-line goal + concise outcome footer) */
 .graph-block {
   position: absolute;
@@ -875,7 +900,28 @@ button.active-toggle {
   border-top: 1px solid var(--border-secondary);
 }
 
-/* AITP 5-Stage Cycle + Skills + Backbones (Calm steady colors, zero animation) */
+/* AITP Elastic Tiers + On-Demand Capability Modules (Calm steady colors, zero animation) */
+.tiers-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
+  gap: 7px;
+}
+
+.tier-card {
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-primary);
+  border-radius: 8px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.tier-card.tc-direct { border-left: 3px solid var(--text-secondary); }
+.tier-card.tc-quick_code { border-left: 3px solid var(--ok); }
+.tier-card.tc-explore { border-left: 3px solid var(--gemini); }
+.tier-card.tc-milestone { border-left: 3px solid var(--codex); }
+
 .cycle-track {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));

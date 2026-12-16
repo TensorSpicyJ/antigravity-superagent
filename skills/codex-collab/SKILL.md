@@ -11,29 +11,30 @@ Antigravity (Gemini) acts as the **Router / Coordinator** and local Codex CLI (`
 
 | Role | Primary Strengths | Typical Tasks |
 | :--- | :--- | :--- |
-| **Antigravity (Gemini) — Router & Synthesizer** | Global context integration, architecture/decomposition, research narrative & `research.md` stewardship, multimodal inspection (figures/PDFs/UI), browser workflows, final acceptance | Framing Mandates & Tickets, logging Router/Gemini steps (`record_agent_step`), literature synthesis, UI/PPT/plots, final integration |
+| **Antigravity (Gemini) — Router & Synthesizer** | Global context integration, elastic tier selection, architecture/decomposition, research narrative & `research.md` stewardship, multimodal inspection, browser workflows, final acceptance | Selecting Loop Tier (`0/1/2/3`), framing Mandates & Tickets, logging Router/Gemini steps (`record_agent_step`), literature synthesis, UI/PPT/plots, final integration |
 | **Codex (GPT) — Compute & Formal Worker (`workspace-write`)** | Precision coding, deep refactoring, tricky root-cause debugging, symbolic/numerical verification scripts (SymPy/NumPy/SciPy), Lean 4 proof engineering | Implementing bounded modules, writing independent numerical/symbolic check scripts, fixing subtle bugs, grinding Lean 4 tactics |
-| **Codex (GPT) — Adversarial Blind Reviewer (`read-only`, `--ephemeral`)** | Independent second-brain auditing with zero producer conversation bias | Auditing derivations, sign/factor/limit checks, code review, constructing counterexamples, `aitp-verify` second reads |
+| **Codex (GPT) — Adversarial Blind Reviewer (`read-only`, `--ephemeral`)** | Independent second-brain auditing with zero producer conversation bias | **Tier-3 Milestone / Explicit Audit only**: auditing consequential derivations, sign/factor/limit checks, security/logic review, `aitp-verify` second reads |
 
-## 2. Trigger Thresholds
+## 2. Elastic Loop Tiers (Do NOT Run All 5 Steps by Default!)
 
-- **Do NOT call Codex** for single-file trivial edits, routine formatting, simple lookups, or quick Q&A.
-- **DO call Codex** when:
-  1. A task needs an **independent adversarial audit** (fresh model, zero main-chat history).
-  2. A task involves **dense algorithmic implementation, numerical/symbolic verification, tricky debugging, or Lean 4 formal proofs**.
-  3. Work splits cleanly into **non-overlapping file scopes** (or `worktree=true`) where parallel execution pays off.
+Match the loop depth to the task's actual stakes instead of running a rigid 5-step pipeline every time:
+
+1. **Tier 0 — Direct Turn (0 nodes)**: Concept explanations, motivation discussions, indexing notes, or small 1-file edits → **do NOT call Codex or Superagent**; handle directly.
+2. **Tier 1 — Quick Code Loop (`loop_mode="quick_code"`, 2–3 steps)**: Coding, scripts, plotting, bugfixes → `M → T (codex_dispatch) → FP (fast_path_gate)` (with `codex_reply` self-repair if `FP` fails). **Stop as soon as `FP` passes — do NOT run `codex_blind_review`!**
+3. **Tier 2 — Lightweight Exploration (`loop_mode="explore"`, 2 steps)**: Read-only codebase diagnosis, literature comparison, or schematic exploration without test scripts → `M → T`. **Stop when `T` delivers — skip `FP` and `V`!**
+4. **Tier 3 — Milestone Verification (`loop_mode="milestone"`, full 5 steps)**: Consequential claims/code entering `research.md` / `STATE.md`, papers, or production releases → `M → T(parallel) → FP → V (codex_blind_review) → [repair] → INT`.
 
 ## 3. Unified MCP Tools
 
-1. `open_superagent_board` — Open or refresh the unified **反重力 Superagent** side-pane dashboard (5-lane roster, Chain of Recall, live active status, and timeline).
-2. `record_agent_step` — Log Gemini Router Mandates (`kind="mandate"`), Gemini worker outputs (`kind="gemini_ticket"`), or Router integrations (`kind="integration"`) into the shared ledger.
+1. `open_superagent_board` — Open or refresh the unified **反重力 Superagent** side-pane dashboard (Vertical Time-Tree Homepage, Division Matrix, AITP Monitor, and Event Ledger).
+2. `record_agent_step` — Log Gemini Router Mandates (`kind="mandate"`, `loop_mode="explore" | "quick_code" | "milestone"`), Gemini worker outputs (`kind="gemini_ticket"`), or Router integrations (`kind="integration"`).
 3. `codex_dispatch` — Send a bounded Ticket (`T-xx`) bound to a Mandate (`M-xx`).
 4. `codex_reply` — Resume an existing Codex `thread_id` (e.g., pass back Fast Path failures for Worker self-repair).
-5. `codex_blind_review` — Launch an independent `--ephemeral` + `read-only` reviewer returning structured `V-xx` findings (`blocking / important / minor`).
-6. `fast_path_gate` — Run deterministic zero-LLM checks (`FP-xx`: `pytest`, SymPy scripts, `lake build`, lint/schema checks) before waking Slow Path review.
-7. `recall_lookup` — Trace `[M-xx] -> [T-xx] -> [FP-xx] -> [V-xx] -> [INT-xx]` from `recall.jsonl`.
+5. `fast_path_gate` — Run deterministic zero-LLM checks (`FP-xx`: `pytest`, SymPy/NumPy scripts, `lake build`, lint/schema checks).
+6. `codex_blind_review` — Launch an independent `--ephemeral` + `read-only` zero-history reviewer returning structured `V-xx` findings (`blocking / important / minor`). Reserved for Tier-3 milestones or explicit user audit requests.
+7. `recall_lookup` — Trace `[M-xx] -> [T-xx] ...` records from `recall.jsonl`.
 
-**CLI Fallback** (for scripts or `run_workflow`):
+**CLI Fallback** (for scripts, `run_workflow`, or long >3m runs):
 ```bash
 python3 <path-to-antigravity-superagent>/server/cli.py <dispatch|reply|blind-review|fast-path|record-step|recall|board-data> ...
 ```
@@ -46,12 +47,4 @@ python3 <path-to-antigravity-superagent>/server/cli.py <dispatch|reply|blind-rev
 | **Bounded Implementation** | `workspace-write` | Writing scripts, modules, tests, or Lean proofs | Must pass explicit `allowed_paths` and `done_criteria`; use `worktree=true` for parallel git edits |
 | **Forbidden** | `danger-full-access` | Never used | Rejected by engine |
 
-**Subscription Without Authority**: Workers never edit `research.md`, `AGENTS.md`, or `research-knowledge/`. The engine automatically runs a post-run diff check and surfaces any violation on the Superagent board.
-
-## 5. Standard Execution Loop
-
-1. **Anchor Mandate (`M-xx`)**: Log via `record_agent_step(kind="mandate", step_id="M-01", ...)` (and open `open_superagent_board` when the user wants visual tracking).
-2. **Dispatch (`T-xx`)**: Call `codex_dispatch` (or `record_agent_step(kind="gemini_ticket")` for Gemini subagent work).
-3. **Fast Path Gate (`FP-xx`)**: Run `fast_path_gate` on deterministic checks. Bounce failures via `codex_reply(thread_id=...)` (max 2 auto-repairs).
-4. **Slow Path Review (`V-xx`)**: Run `codex_blind_review` on consequential deliverables.
-5. **Adjudicate & Integrate (`INT-xx`)**: Never average model disagreements; test deterministically or escalate to the user. Router integrates accepted results into `research.md` and logs `record_agent_step(kind="integration")`.
+**Subscription Without Authority**: Workers never edit `research.md`, `STATE.md`, `AGENTS.md`, or `research-knowledge/`. The engine automatically runs a post-run diff check and surfaces any violation on the Superagent board.
