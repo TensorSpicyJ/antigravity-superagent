@@ -117,6 +117,7 @@ interface SuperagentNode {
   logical_parent_id?: string | null;
   merged_from_ids?: string[];
   edge_kind?: string;
+  logic_tag?: string;
   offset_seconds?: number;
   wall_time?: string;
   substeps?: SubStep[];
@@ -441,7 +442,7 @@ const state: {
   toastText: null,
 };
 
-const app = new App({ name: '反重力 Superagent', version: '1.0.2' }, {});
+const app = new App({ name: '反重力 Superagent', version: '1.0.3' }, {});
 const nodeLookup = new Map<string, SuperagentNode>();
 const sideToolLookup = new Map<string, { node: SuperagentNode; tool: SideToolBlock }>();
 
@@ -649,25 +650,10 @@ function basenameOf(p: string): string {
 }
 
 function shortBlockLabel(n: SuperagentNode): string {
-  if (n.status === 'working') return '运行中';
-  switch (n.kind) {
-    case 'mandate':
-      return 'Gemini·路由';
-    case 'gemini_ticket':
-      return n.edge_kind === 'repair' || n.id.includes('-R') ? 'Gemini·返修' : 'Gemini·文献/讲义';
-    case 'ticket':
-      return 'Codex·推演/计算';
-    case 'ticket_reply':
-      return 'Codex·自修';
-    case 'fast_path_gate':
-      return '0-LLM·门控';
-    case 'blind_review':
-      return 'Codex·盲审';
-    case 'integration':
-      return 'Gemini·回写';
-    default:
-      return n.kind;
-  }
+  if (n.logic_tag) return n.logic_tag;
+  if (n.logical_parent_id) return `↳ 承接 ← ${n.logical_parent_id}`;
+  if (n.kind === 'mandate') return '🎯 总目标立项';
+  return '↳ 推进';
 }
 
 function modelPillClass(model: string, kind = ''): string {
@@ -893,15 +879,15 @@ function renderVerticalTimeTreeCanvas(snap: BoardSnapshot, currentTopic: string)
     : [...mandatesFiltered];
 
   const railW = 58;
-  const blockW = 226;
-  const blockH = 104;
+  const blockW = 240;
+  const blockH = 114;
   const sideWireW = 12;
   const sideBlockW = 92;
   const sideBlockH = 19;
   const sideGapY = 3;
   const unitW = state.showSideTools ? blockW + sideWireW + sideBlockW : blockW;
-  const laneGapX = state.showSideTools ? 346 : 244;
-  const baseLevelStepY = 130;
+  const laneGapX = state.showSideTools ? 360 : 258;
+  const baseLevelStepY = 140;
 
   const maxBranches = Math.max(
     1,
