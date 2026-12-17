@@ -1,6 +1,6 @@
 ---
 name: codex-collab
-description: Orchestrate multi-model collaboration between Antigravity (Gemini 4 family) and local Codex CLI (GPT-6.3-Astra / GPT-6.2-Sol / Terra / Luna) via the codex-superagent MCP server and unified Superagent dashboard. Use when dispatching mathematical derivations, tight bound proofs, hard-core coding, complex debugging, symbolic/numerical verification scripts, Lean 4 proof work, or independent read-only adversarial reviews to Codex. Do not invoke for trivial edits or quick lookups.
+description: Orchestrate multi-model collaboration between Antigravity (Gemini 4 family) and local Codex CLI (GPT-6.3-Astra / GPT-6.2-Sol / Terra / Luna) via the codex-superagent MCP server and unified Superagent dashboard. Use when revising scientific papers/theses & figure scripts, running manuscript claim-vs-data referee audits, or dispatching mathematical derivations, tight bound proofs, hard-core coding, complex debugging, symbolic/numerical verification scripts, and Lean 4 proof work. Do not invoke for trivial typo fixes or quick lookups.
 ---
 
 # Gemini 4 × Codex Multi-Model Collaboration Protocol

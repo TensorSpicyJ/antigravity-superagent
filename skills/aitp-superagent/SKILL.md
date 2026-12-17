@@ -1,6 +1,6 @@
 ---
 name: aitp-superagent
-description: Theoretical-physics Superagent orchestration layer built on top of AITP (aitp-memory / aitp-research / aitp-verify) using DSH-Superagent's six bounded-autonomy primitives, heterogeneous Gemini + Codex execution, and the unified 反重力 Superagent visual dashboard. Use when running multi-step theoretical physics derivations, parallel ansatz/benchmark exploration, independent cross-model adversarial verification, or Lean 4 / symbolic-numerical research loops.
+description: Scientific research & paper-development Superagent orchestration layer built on top of AITP (aitp-memory / aitp-research / aitp-verify / aitp-writing / experimental-paper-development) using DSH-Superagent's six bounded-autonomy primitives, heterogeneous Gemini 4 + Codex execution, and the unified 反重力 Superagent visual dashboard. Use for substantive paper/thesis revision, scientific figure regeneration & data-consistency gates, multi-step theoretical derivations, experimental data synthesis, independent referee/adversarial blind review, or Lean 4 / numerical research loops.
 ---
 
 # AITP × DSH-Superagent Protocol (反重力 Superagent)
@@ -34,10 +34,10 @@ Both Antigravity (Gemini 4 family) and local Codex CLI expose **multiple special
 
 | Tier | `loop_mode` | When to Use | Actual Steps Executed (What is Skipped) |
 | :--- | :--- | :--- | :--- |
-| **Tier 0 · Direct Chat** | *(none)* | Conceptual physics discussions, motivation alignment, Q&A, indexing readings, trivial 1-file edits | **0 Superagent nodes** — handle directly in the main turn. |
-| **Tier 1 · Quick Code / Numerics** | `"quick_code"` | Scripts, plotting, numerical scans (`gpt-6.2-sol · medium`) with deterministic checks | **`M → T → FP`** (self-repair via `codex_reply` if `FP` fails). **Closes when `FP` passes — SKIP `V` and `INT`!** |
-| **Tier 2 · Lightweight Explore** | `"explore"` | Literature scans (`Gemini 4 Hydrogen`) or first-pass derivations (`gpt-6.3-astra · high`) without test scripts | **`M → T`**. **Closes when `T` finishes — SKIP `FP` and `V`!** |
-| **Tier 3 · Milestone Claim** | `"milestone"` | **ONLY** when a new theorem, decisive bound, or changed conclusion is about to enter `research.md` / `STATE.md` or a manuscript | **`M → T(parallel) → FP → V(gpt-6.3-astra blind review) → [repair] → INT`** |
+| **Tier 0 · Direct Chat** | *(none)* | Conceptual physics discussions, motivation alignment, Q&A, indexing readings, typo/wording polish or trivial 1-file formatting edits | **0 Superagent nodes** — handle directly in the main turn. |
+| **Tier 1 · Quick Code / Figure & Numerics** | `"quick_code"` | **Paper figure plotting/revision scripts**, experimental data processing, numerical scans (`gpt-6.2-sol · medium` or Gemini `gemini_ticket`) with deterministic output/data checks | **`M → T → FP`** (self-repair if `FP` fails). **Closes when `FP` passes — SKIP `V` and `INT`!** |
+| **Tier 2 · Lightweight Explore / Manuscript Section** | `"explore"` | **Substantive paper/thesis section rewriting (`aitp-writing` / `experimental-paper-development`)**, literature scans (`Gemini 4 Hydrogen`), or first-pass derivations (`gpt-6.3-astra · high`) without test scripts | **`M → T`**. **Closes when `T` finishes — SKIP `FP` and `V`!** |
+| **Tier 3 · Milestone Claim / Referee Audit** | `"milestone"` | **ONLY** when a new theorem, decisive bound, **core paper/thesis claim (abstract/intro/main conclusion)**, or changed scientific conclusion is being finalized or audited | **`M → T(parallel) → FP → V(gpt-6.3-astra zero-history referee blind review) → [repair] → INT`** |
 
 ## 3. Concrete Model & Thinking Effort Discipline
 
