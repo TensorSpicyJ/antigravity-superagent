@@ -1533,6 +1533,19 @@ button.active-toggle {
   z-index: 100;
 }
 
+.topic-tree-btn.is-project-topic {
+  border-color: rgba(45, 212, 191, 0.36);
+}
+
+.topic-tree-btn.is-project-topic.active {
+  border-color: #2dd4bf;
+  background: rgba(45, 212, 191, 0.13);
+}
+
+.task-band.task-band-proj {
+  border-color: rgba(45, 212, 191, 0.35);
+}
+
 .topic-tree-btn.is-test-topic {
   opacity: 0.72;
   border-style: dashed;

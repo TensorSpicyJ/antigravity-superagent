@@ -361,43 +361,43 @@ AITP_SKILL_CATALOG: List[Dict[str, str]] = [
 LANE_DEFINITIONS: List[Dict[str, str]] = [
     {
         "lane": "router",
-        "title": "Router / 交互与记忆主控",
+        "title": "Router / 交互规划与总装主控",
         "engine": "Gemini",
-        "charter": "直面用户沟通、恢复 AITP 记忆、选择 0–3 档弹性 Loop、统筹派单与通俗总装、唯一回写主笔记",
-        "authority": "👑 主笔记唯一写手 (research.md / STATE.md)",
-        "handoff_to": "Codex 推理主力 / Gemini 文献支线",
+        "charter": "直面用户拆解目标、选择 0–3 档弹性 Loop、统筹并行派单与成果总装（科研线兼管 AITP 主笔记唯一回写）",
+        "authority": "👑 全局调度与主线唯一写手",
+        "handoff_to": "Codex 推演编码主力 / Gemini 并行支线",
     },
     {
         "lane": "codex_worker",
-        "title": "核心数理推演与计算主力",
+        "title": "核心数理推演与精密编码主力",
         "engine": "Codex (GPT)",
-        "charter": "【深度推理主力】严格公式推导、紧界证明、反例构造、SymPy/NumPy 精确验算与 Lean 4 形式化攻坚",
-        "authority": "🛠️ 受限目录写入 (derivations/ numerics/)",
+        "charter": "【深度推理与硬核编码主力】复杂工程架构实现、疑难 Bug 根因定位、严格公式推导、紧界证明与数值/自动化脚本攻坚",
+        "authority": "🛠️ 受限模块/目录写入 (沙箱隔离)",
         "handoff_to": "Fast Path 门控 / 轻量直接闭环",
     },
     {
         "lane": "gemini_worker",
-        "title": "文献广度与通俗讲义 Worker",
+        "title": "广度调研、前端多模态与讲义支线",
         "engine": "Gemini",
-        "charter": "多源文献广度扫描、arXiv 原文地图归档、多模态读图与面向初学者的直观物理讲义写作",
-        "authority": "✍️ 文献与讲义目录写入 (禁改主线)",
-        "handoff_to": "Router / Codex 交叉验算",
+        "charter": "并行代码库调研、多源文档/文献广度扫描、UI 多模态与浏览器交互、技术文档及直观物理讲义写作",
+        "authority": "✍️ 支线模块/调研目录写入 (禁改主线)",
+        "handoff_to": "Router 总装 / Codex 交叉核验",
     },
     {
         "lane": "fast_path",
         "title": "Fast Path 零LLM硬门控",
         "engine": "Zero-LLM",
-        "charter": "零大模型确定性硬检查（闭合解误差断言、单测、量纲极限、Lean 编译），失败直接打回自修",
+        "charter": "零大模型确定性硬检查（编译构建、单元测试、类型/Lint 检查、闭合解误差断言），失败直接打回自修",
         "authority": "⚡ 零 LLM 自动校验沙箱",
         "handoff_to": "1档直接闭环 | 3档进盲审 | 失败打回",
     },
     {
         "lane": "blind_reviewer",
-        "title": "零历史对抗盲审 Reviewer",
+        "title": "零历史对抗盲审 / Code Review",
         "engine": "Codex (Ephemeral)",
-        "charter": "仅 3 档里程碑启用：零主会话记忆、只读临时会话独立重算（aitp-verify），专抓量词越界与隐藏假设",
+        "charter": "3 档关键节点启用：零主会话记忆、只读临时会话独立 Code Review 与审稿级核查，专抓边界漏洞、并发隐患与逻辑越界",
         "authority": "🔒 严格只读 + Ephemeral 零记忆",
-        "handoff_to": "Router 裁决并入 / 源头返修",
+        "handoff_to": "Router 裁决合入 / 源头返修",
     },
 ]
 
@@ -475,7 +475,24 @@ def _infer_aitp_metadata(
     kind: str,
     explicit_skills: Optional[List[str]] = None,
     explicit_phase: Optional[str] = None,
+    track_kind: str = "research",
 ) -> Tuple[List[str], str]:
+    if track_kind == "project":
+        proj_phase_map = {
+            "mandate": "plan",
+            "gemini_ticket": "implement",
+            "ticket": "implement",
+            "ticket_reply": "repair",
+            "fast_path_gate": "verify",
+            "blind_review": "review",
+            "integration": "integrate",
+            "note": "plan",
+        }
+        if explicit_skills:
+            return list(dict.fromkeys(explicit_skills)), explicit_phase or proj_phase_map.get(kind, "implement")
+        default_proj_skills = ["codex-collab"] if kind in ("ticket", "ticket_reply", "blind_review") else []
+        return default_proj_skills, explicit_phase or proj_phase_map.get(kind, "implement")
+
     default_map: Dict[str, Tuple[List[str], str]] = {
         "mandate": (["aitp-memory", "aitp-superagent"], "memory"),
         "gemini_ticket": (["aitp-research", "aitp-superagent"], "research"),
@@ -531,7 +548,7 @@ def register_spill_root(spill_root: Path, label: Optional[str] = None) -> None:
 AMBIGUOUS_RESEARCH_LINE = "❓ 待确认研究线"
 SYSTEM_TEST_RESEARCH_LINE = "🧪 系统测试样例"
 
-# Multi-line shared repositories & generic workspace folders that MUST NEVER be treated as a research line
+# Multi-line shared repositories & generic workspace folders that MUST NEVER be treated as a bare research line or project name
 SHARED_MULTI_LINE_DIRS = {
     "experiment-data-center",
     "playground",
@@ -541,8 +558,6 @@ SHARED_MULTI_LINE_DIRS = {
     "runs",
     "tmp",
     "temp",
-    "antigravity-superagent",
-    "local-growth-hub",
     "paper",
     "papers",
     "iop",
@@ -552,7 +567,53 @@ SHARED_MULTI_LINE_DIRS = {
     "docs",
     "research",
     "research-knowledge",
+    "output",
+    "worktrees",
 }
+
+# Built-in non-research multi-agent engineering / workflow projects (`track_kind = "project"`)
+KNOWN_PROJECT_TRACKS: List[Dict[str, Any]] = [
+    {
+        "slug": "antigravity-superagent",
+        "label": "反重力Superagent",
+        "status": "active",
+        "description": "多Agent异构编排引擎、MCP Server 与自由画布进程树可视化面板开发",
+        "aliases": [
+            "antigravity-superagent",
+            "反重力superagent",
+            "superagent",
+            "codex-superagent",
+        ],
+        "pattern": r"(?:/antigravity-superagent(?:[/\\]|$)|反重力\s*superagent|open_superagent_board|ui/dist/dashboard\.html)",
+    },
+    {
+        "slug": "local-growth-hub",
+        "label": "成长中枢 (Growth Hub)",
+        "status": "active",
+        "description": "日常成长工作流中枢、任务队列、飞书联动与自动化编排",
+        "aliases": [
+            "local-growth-hub",
+            "growth-hub",
+            "成长中枢",
+            "成长中枢(growthhub)",
+        ],
+        "pattern": r"(?:/local-growth-hub(?:[/\\]|$)|local-growth-hub|成长工作流中枢)",
+    },
+    {
+        "slug": "agent-infra",
+        "label": "Agent编排与工具基建",
+        "status": "active",
+        "description": "Agent 技能库、Tmux 多智能体编排、PPT 自动化与通用工作流基建",
+        "aliases": [
+            "agent-infra",
+            "agent编排与工具基建",
+            "agent基建",
+            "tmux-orchestra",
+            "agent-lab",
+        ],
+        "pattern": r"(?:/(?:tmux-orchestra|agent-lab)(?:[/\\]|$)|html-ppt-skill|aitp-blue-fish)",
+    },
+]
 
 CANONICAL_RESEARCH_LINES: List[Dict[str, Any]] = [
     {
@@ -728,15 +789,49 @@ def discover_research_lines(cwd_hint: Optional[str] = None) -> List[Dict[str, An
     return discovered
 
 
-def normalize_research_line(raw_line: Optional[str], cwd_hint: Optional[str] = None) -> str:
-    """Normalize an explicit research_line slug/alias to its canonical display name; reject repo folder names."""
-    s = str(raw_line or "").strip()
+def discover_project_tracks() -> List[Dict[str, Any]]:
+    """Return built-in non-research multi-agent engineering/general project tracks."""
+    return [
+        {
+            "slug": item["slug"],
+            "label": item["label"],
+            "track_kind": "project",
+            "status": item["status"],
+            "description": item["description"],
+        }
+        for item in KNOWN_PROJECT_TRACKS
+    ]
+
+
+def normalize_project_track(raw_proj: Optional[str]) -> str:
+    """Normalize an explicit non-research project/task name; reject bare multi-line shared container names."""
+    s = re.sub(r"^[🛠️🔬📂🟢❓]+\s*", "", str(raw_proj or "").strip()).strip()
     if not s:
         return ""
     low = s.lower().replace(" ", "")
     if low in SHARED_MULTI_LINE_DIRS or s.lower() in SHARED_MULTI_LINE_DIRS:
         return ""
-    if s in (AMBIGUOUS_RESEARCH_LINE, "ambiguous", "unknown", "pending"):
+    for item in KNOWN_PROJECT_TRACKS:
+        if low == item["label"].lower().replace(" ", "") or low == item["slug"].lower():
+            return item["label"]
+        for al in item["aliases"]:
+            if low == al.lower().replace(" ", ""):
+                return item["label"]
+    return s
+
+
+def normalize_research_line(raw_line: Optional[str], cwd_hint: Optional[str] = None) -> str:
+    """Normalize an explicit research_line or project track alias to its display name; reject bare shared repo names."""
+    raw_str = str(raw_line or "").strip()
+    if not raw_str:
+        return ""
+    s = re.sub(r"^[🛠️🔬📂🟢]+\s*", "", raw_str).strip()
+    if not s:
+        return ""
+    low = s.lower().replace(" ", "")
+    if low in SHARED_MULTI_LINE_DIRS or s.lower() in SHARED_MULTI_LINE_DIRS:
+        return ""
+    if raw_str in (AMBIGUOUS_RESEARCH_LINE, "ambiguous", "unknown", "pending") or s.startswith("❓"):
         return ""
     if low in ("system-test", "系统测试样例", "🧪系统测试样例", "showcase", "smoke"):
         return SYSTEM_TEST_RESEARCH_LINE
@@ -746,10 +841,27 @@ def normalize_research_line(raw_line: Optional[str], cwd_hint: Optional[str] = N
         for al in item["aliases"]:
             if low == al.lower().replace(" ", ""):
                 return item["label"]
+    for proj in KNOWN_PROJECT_TRACKS:
+        if low == proj["label"].lower().replace(" ", "") or low == proj["slug"].lower():
+            return proj["label"]
+        for al in proj["aliases"]:
+            if low == al.lower().replace(" ", ""):
+                return proj["label"]
     for item in discover_research_lines(cwd_hint):
         if low in (item["slug"].lower().replace(" ", ""), item["label"].lower().replace(" ", "")):
             return item["label"]
     return s
+
+
+def is_known_project_label(label: str) -> bool:
+    low = str(label or "").strip().lower().replace(" ", "")
+    for proj in KNOWN_PROJECT_TRACKS:
+        if low == proj["label"].lower().replace(" ", "") or low == proj["slug"].lower():
+            return True
+        for al in proj["aliases"]:
+            if low == al.lower().replace(" ", ""):
+                return True
+    return False
 
 
 def _lookup_mandate_paper_research_line(mandate_id: str) -> str:
@@ -779,35 +891,50 @@ def _lookup_mandate_paper_research_line(mandate_id: str) -> str:
     return ""
 
 
-def infer_research_line(
+def infer_track(
     summary_or_meta: Dict[str, Any],
     spill_root: Path,
     cwd: Optional[str] = None,
-) -> Tuple[str, bool, bool]:
+) -> Tuple[str, str, bool, bool]:
     """
-    Auto-identify the canonical AITP research line for a step/Mandate.
-    Returns (research_line_label, is_ambiguous, is_explicit).
-    NEVER emits shared repository folder names like 'experiment-data-center' or 'Playground'.
+    Auto-identify either a canonical AITP scientific research line ('research') OR a general
+    non-research multi-agent project/engineering task ('project').
+    Returns (track_label, track_kind, is_ambiguous, is_explicit) where track_kind is one of:
+      'research' | 'project' | 'system_test' | 'ambiguous'
+    NEVER emits shared multi-line repository folder names like 'experiment-data-center' or 'Playground'.
     """
     eff_cwd = str(cwd or summary_or_meta.get("cwd") or "")
+    raw_tk = str(summary_or_meta.get("track_kind") or "").strip().lower()
+    raw_proj = str(summary_or_meta.get("project_name") or "").strip()
+    raw_rl = str(summary_or_meta.get("research_line") or "").strip()
 
-    # 1) Explicit research_line passed by agent or user UI override
-    explicit = normalize_research_line(summary_or_meta.get("research_line"), eff_cwd)
+    # 1a) Explicit non-research project_name or track_kind='project' (or '🛠️ ...' prefix)
+    if raw_proj or raw_tk == "project" or raw_rl.startswith("🛠️"):
+        proj_lbl = normalize_project_track(raw_proj or raw_rl)
+        if proj_lbl:
+            return proj_lbl, "project", False, True
+
+    # 1b) Explicit research_line (or known project alias passed via research_line)
+    explicit = normalize_research_line(raw_rl, eff_cwd)
     if explicit:
-        return explicit, False, True
+        if explicit == SYSTEM_TEST_RESEARCH_LINE:
+            return explicit, "system_test", False, True
+        if raw_tk != "research" and is_known_project_label(explicit):
+            return explicit, "project", False, True
+        return explicit, ("project" if raw_tk == "project" else "research"), False, True
 
     # 2) Non-research system showcase / smoke test fixtures
     spill_str = str(spill_root).replace("\\", "/")
     if re.search(r"superagent-(?:showcase|smoke)|/(?:showcase|smoke)-", spill_str, flags=re.IGNORECASE):
-        return SYSTEM_TEST_RESEARCH_LINE, False, False
+        return SYSTEM_TEST_RESEARCH_LINE, "system_test", False, False
 
     # 3) Check if Mandate is explicitly bound in papers_manifest.json
     mid = str(summary_or_meta.get("mandate_id") or summary_or_meta.get("id") or "")
     paper_line = _lookup_mandate_paper_research_line(mid)
     if paper_line:
-        return paper_line, False, False
+        return paper_line, "research", False, False
 
-    # 4) Semantic + path matching against canonical & discovered AITP research lines
+    # 4) Semantic + path matching against canonical & discovered AITP research lines, then known engineering projects
     parts: List[str] = [
         mid,
         str(summary_or_meta.get("id") or summary_or_meta.get("ticket_id") or ""),
@@ -827,26 +954,43 @@ def infer_research_line(
 
     for item in CANONICAL_RESEARCH_LINES:
         if re.search(item["pattern"], corpus, flags=re.IGNORECASE):
-            return item["label"], False, False
+            return item["label"], "research", False, False
 
-    # Secondary CuC word-boundary check after heterostructure (LSMO/LMO) check
     if re.search(r"\bcuc\b", corpus, flags=re.IGNORECASE):
-        return "超薄CuC", False, False
+        return "超薄CuC", "research", False, False
 
     for extra in discover_research_lines(eff_cwd):
         if extra["status"] == "discovered":
             esc_slug = re.escape(extra["slug"])
             esc_lbl = re.escape(extra["label"])
             if re.search(rf"(?:{esc_slug}|{esc_lbl})", corpus, flags=re.IGNORECASE):
-                return extra["label"], False, False
+                return extra["label"], "research", False, False
 
-    # 5) Fallback: if running inside a shared multi-line workspace/repo, NEVER emit the repo folder name!
+    for proj in KNOWN_PROJECT_TRACKS:
+        if re.search(proj["pattern"], corpus, flags=re.IGNORECASE):
+            return proj["label"], "project", False, False
+
+    # 5) Standalone external software project directory vs shared multi-line workspace
+    cwd_orig_name = ""
     cwd_name = ""
+    has_research_backbone = False
     if eff_cwd:
         try:
-            cwd_name = Path(_normalize_cross_os_path(eff_cwd)).name.strip().lower()
+            cp = Path(_normalize_cross_os_path(eff_cwd))
+            cwd_orig_name = cp.name.strip()
+            cwd_name = cwd_orig_name.lower()
+            has_research_backbone = (cp / "research.md").exists() or (cp / "knowledge" / "STATE.md").exists()
         except Exception:
             cwd_name = ""
+
+    # Dedicated standalone software repo/folder (not a shared multi-line workspace and not a bare tmpXXXX dir)
+    if (
+        cwd_orig_name
+        and cwd_name not in SHARED_MULTI_LINE_DIRS
+        and not cwd_name.startswith("tmp")
+        and not has_research_backbone
+    ):
+        return cwd_orig_name, "project", False, False
 
     spill_parent_name = spill_root.parent.name.strip()
     if (
@@ -854,28 +998,53 @@ def infer_research_line(
         or cwd_name in SHARED_MULTI_LINE_DIRS
         or spill_parent_name.lower() in SHARED_MULTI_LINE_DIRS
     ):
-        return AMBIGUOUS_RESEARCH_LINE, True, False
+        return AMBIGUOUS_RESEARCH_LINE, "ambiguous", True, False
 
     # Isolated external single-topic spill directory (e.g. unit test / standalone external folder)
     if spill_root.name == "runs" and spill_parent_name:
-        return spill_parent_name, False, False
-    return (spill_root.name or AMBIGUOUS_RESEARCH_LINE), False, False
+        tk = "research" if (has_research_backbone or spill_parent_name.lower().startswith("tmp")) else "project"
+        return spill_parent_name, tk, False, False
+    return (spill_root.name or AMBIGUOUS_RESEARCH_LINE), "research", False, False
+
+
+def infer_research_line(
+    summary_or_meta: Dict[str, Any],
+    spill_root: Path,
+    cwd: Optional[str] = None,
+) -> Tuple[str, bool, bool]:
+    """Backward-compatible wrapper returning (track_label, is_ambiguous, is_explicit)."""
+    lbl, _tk, ambig, exp = infer_track(summary_or_meta, spill_root, cwd=cwd)
+    return lbl, ambig, exp
 
 
 def set_mandate_research_line(
     *,
     mandate_id: str,
     research_line: str,
+    track_kind: Optional[str] = None,
     spill_root: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Assign or override the canonical research line for all steps under a Mandate."""
+    """Assign or override the canonical research line OR non-research project track for all steps under a Mandate."""
     mid = str(mandate_id or "").strip()
     if not mid:
         raise ValueError("mandate_id is required.")
-    norm_line = normalize_research_line(research_line)
+    raw_str = str(research_line or "").strip()
+    req_tk = str(track_kind or "").strip().lower()
+    if req_tk == "project" or raw_str.startswith("🛠️"):
+        norm_line = normalize_project_track(raw_str)
+        resolved_tk = "project"
+    else:
+        norm_line = normalize_research_line(raw_str)
+        if norm_line == SYSTEM_TEST_RESEARCH_LINE:
+            resolved_tk = "system_test"
+        elif is_known_project_label(norm_line):
+            resolved_tk = "project"
+        else:
+            resolved_tk = "research"
+
     if not norm_line:
         raise ValueError(
-            f"Invalid research_line '{research_line}'. Repository folder names like 'experiment-data-center' cannot be used as a research line."
+            f"Invalid research_line / project_name '{research_line}'. Shared multi-line folder names like 'experiment-data-center' cannot be used directly."
         )
 
     roots = list_registered_roots(
@@ -901,6 +1070,8 @@ def set_mandate_research_line(
                 sd = json.loads(sf.read_text(encoding="utf-8"))
                 if sd.get("mandate_id") == mid or child.name == mid:
                     sd["research_line"] = norm_line
+                    sd["project_name"] = norm_line if resolved_tk == "project" else ""
+                    sd["track_kind"] = resolved_tk
                     sd["resolved_research_line"] = norm_line
                     sd["research_line_ambiguous"] = False
                     _write_json_atomic(sf, sd)
@@ -914,6 +1085,8 @@ def set_mandate_research_line(
                     ad = json.loads(af.read_text(encoding="utf-8"))
                     if ad.get("mandate_id") == mid or ad.get("id") == mid:
                         ad["research_line"] = norm_line
+                        ad["project_name"] = norm_line if resolved_tk == "project" else ""
+                        ad["track_kind"] = resolved_tk
                         _write_json_atomic(af, ad)
                 except Exception:
                     pass
@@ -921,6 +1094,7 @@ def set_mandate_research_line(
     return {
         "mandate_id": mid,
         "research_line": norm_line,
+        "track_kind": resolved_tk,
         "updated_count": len(updated_files),
         "updated_files": updated_files,
     }
@@ -1531,6 +1705,8 @@ def record_agent_step(
     proposed_implication: Optional[str] = None,
     loop_mode: Optional[str] = None,
     research_line: Optional[str] = None,
+    project_name: Optional[str] = None,
+    track_kind: Optional[str] = None,
     spill_root: str = DEFAULT_SPILL_ROOT,
 ) -> Dict[str, Any]:
     allowed_kinds = ("mandate", "gemini_ticket", "integration", "note")
@@ -1553,16 +1729,18 @@ def record_agent_step(
 
     resolved_cwd = str(Path(cwd).resolve()) if cwd else str(Path.cwd())
     artifact_list = list(artifacts or [])
-    skills_used, phase_used = _infer_aitp_metadata(kind, aitp_skills, aitp_phase)
     eff_model = DEFAULT_GEMINI_MODEL if worker_model in ("", "gemini", "Gemini") else worker_model
     eff_effort = reasoning_effort or DEFAULT_GEMINI_EFFORT
-    norm_explicit_line = normalize_research_line(research_line, resolved_cwd)
-    resolved_line, line_ambiguous, _ = infer_research_line(
+    norm_proj = normalize_project_track(project_name) if project_name else ""
+    norm_explicit_line = norm_proj or normalize_research_line(research_line, resolved_cwd)
+    resolved_line, resolved_tk, line_ambiguous, _ = infer_track(
         {
             "id": sid,
             "mandate_id": mandate_id,
             "mandate_summary": mandate_summary or (summary_text[:180] if kind == "mandate" else ""),
             "research_line": norm_explicit_line,
+            "project_name": norm_proj,
+            "track_kind": track_kind or ("project" if norm_proj else ""),
             "changed_files": artifact_list,
             "proposed_implication": proposed_implication or "",
             "response": summary_text.strip(),
@@ -1571,6 +1749,7 @@ def record_agent_step(
         spill_root_path,
         cwd=resolved_cwd,
     )
+    skills_used, phase_used = _infer_aitp_metadata(kind, aitp_skills, aitp_phase, track_kind=resolved_tk)
 
     # Manage live active state when Gemini reports status="active" vs completion
     marker_path = _active_marker_path(spill_root_path, sid)
@@ -1582,6 +1761,8 @@ def record_agent_step(
                 "kind": kind,
                 "mandate_id": mandate_id,
                 "research_line": norm_explicit_line or ("" if line_ambiguous else resolved_line),
+                "project_name": norm_proj or (resolved_line if resolved_tk == "project" else ""),
+                "track_kind": resolved_tk,
                 "worker_role": worker_role,
                 "worker_model": eff_model,
                 "reasoning_effort": eff_effort,
@@ -1607,6 +1788,8 @@ def record_agent_step(
         "mandate_id": mandate_id,
         "mandate_summary": mandate_summary or (summary_text[:180] if kind == "mandate" else ""),
         "research_line": norm_explicit_line or ("" if line_ambiguous else resolved_line),
+        "project_name": norm_proj or (resolved_line if resolved_tk == "project" else ""),
+        "track_kind": resolved_tk,
         "resolved_research_line": resolved_line,
         "research_line_ambiguous": line_ambiguous,
         "parent_ticket_id": parent_ticket_id or ((parent_ids or [None])[0]),
@@ -1661,10 +1844,12 @@ def record_agent_step(
         )
     if line_ambiguous:
         avail_lines = [item["label"] for item in discover_research_lines(resolved_cwd)]
+        avail_projs = [item["label"] for item in discover_project_tracks()]
         record_summary["available_research_lines"] = avail_lines
+        record_summary["available_project_tracks"] = avail_projs
         record_summary["action_required"] = (
-            f"当前位于多课题共用目录，未能从描述唯一定位研究线。请向用户确认所属研究线（可选：{' / '.join(avail_lines)}，或新建研究线），"
-            "确认后传入 research_line 参数更新本 Mandate（严禁使用仓库文件夹名如 experiment-data-center 作为研究线）。"
+            f"当前位于多课题共用目录，未能自动唯一定位归属。若为科研任务，请向用户确认所属研究线（{' / '.join(avail_lines)}）；"
+            f"若为非科研多Agent工程/通用任务，请传入 track_kind='project' 与 project_name（如 {' / '.join(avail_projs)} 或具体工程名）更新本 Mandate。"
         )
     return record_summary
 
@@ -1693,6 +1878,8 @@ def codex_dispatch(
     ephemeral: bool = False,
     timeout_seconds: int = 600,
     research_line: Optional[str] = None,
+    project_name: Optional[str] = None,
+    track_kind: Optional[str] = None,
     spill_root: str = DEFAULT_SPILL_ROOT,
     codex_bin: str = DEFAULT_CODEX_BIN,
     raw_prompt_override: Optional[str] = None,
@@ -1713,11 +1900,25 @@ def codex_dispatch(
     run_dir = spill_root_path / tid
     run_dir.mkdir(parents=True, exist_ok=True)
 
-    skills_used, phase_used = _infer_aitp_metadata(active_kind, aitp_skills, aitp_phase)
+    norm_proj = normalize_project_track(project_name) if project_name else ""
+    norm_explicit_line = norm_proj or normalize_research_line(research_line, str(cwd_path))
+    _disp_lbl, disp_tk, _, _ = infer_track(
+        {
+            "mandate_id": mandate_id,
+            "mandate_summary": mandate_summary,
+            "research_line": norm_explicit_line,
+            "project_name": norm_proj,
+            "track_kind": track_kind or ("project" if norm_proj else ""),
+            "task_preview": task[:220],
+            "cwd": str(cwd_path),
+        },
+        spill_root_path,
+        cwd=str(cwd_path),
+    )
+    skills_used, phase_used = _infer_aitp_metadata(active_kind, aitp_skills, aitp_phase, track_kind=disp_tk)
     codex_src = inspect_codex_source()
     eff_model = model or codex_src["default_model"]
     eff_effort = reasoning_effort or ("high" if active_kind == "blind_review" else codex_src["default_reasoning_effort"])
-    norm_explicit_line = normalize_research_line(research_line, str(cwd_path))
 
     prompt_text = raw_prompt_override or build_ticket_prompt(
         ticket_id=tid,
@@ -1780,6 +1981,8 @@ def codex_dispatch(
             "kind": active_kind,
             "mandate_id": mandate_id,
             "research_line": norm_explicit_line,
+            "project_name": norm_proj,
+            "track_kind": disp_tk,
             "parent_ticket_id": parent_ticket_id,
             "worker_role": worker_role,
             "worker_model": eff_model,
@@ -1846,6 +2049,8 @@ def codex_dispatch(
         "mandate_id": mandate_id,
         "mandate_summary": mandate_summary,
         "research_line": norm_explicit_line,
+        "project_name": norm_proj,
+        "track_kind": disp_tk,
         "parent_ticket_id": parent_ticket_id,
         "worker_role": worker_role,
         "worker_model": eff_model,
@@ -1922,17 +2127,25 @@ def codex_reply(
     output_schema: Optional[Dict[str, Any]] = None,
     timeout_seconds: int = 600,
     research_line: Optional[str] = None,
+    project_name: Optional[str] = None,
+    track_kind: Optional[str] = None,
     spill_root: str = DEFAULT_SPILL_ROOT,
     codex_bin: str = DEFAULT_CODEX_BIN,
 ) -> Dict[str, Any]:
     cwd_path = Path(cwd).resolve()
-    norm_explicit_line = normalize_research_line(research_line, str(cwd_path))
+    norm_proj = normalize_project_track(project_name) if project_name else ""
+    norm_explicit_line = norm_proj or normalize_research_line(research_line, str(cwd_path))
     tid = ticket_id or make_run_id("T-REPLY")
     spill_root_path = Path(spill_root).resolve()
     run_dir = spill_root_path / tid
     run_dir.mkdir(parents=True, exist_ok=True)
 
-    skills_used, phase_used = _infer_aitp_metadata("ticket_reply", aitp_skills, aitp_phase)
+    _rep_lbl, rep_tk, _, _ = infer_track(
+        {"mandate_id": mandate_id, "research_line": norm_explicit_line, "project_name": norm_proj, "track_kind": track_kind or "", "cwd": str(cwd_path)},
+        spill_root_path,
+        cwd=str(cwd_path),
+    )
+    skills_used, phase_used = _infer_aitp_metadata("ticket_reply", aitp_skills, aitp_phase, track_kind=rep_tk)
 
     (run_dir / "prompt.md").write_text(message, encoding="utf-8")
     last_msg_path = run_dir / "response.md"
@@ -2020,6 +2233,8 @@ def codex_reply(
         "ticket_id": tid,
         "mandate_id": mandate_id,
         "research_line": norm_explicit_line,
+        "project_name": norm_proj,
+        "track_kind": rep_tk,
         "parent_ticket_id": parent_ticket_id,
         "worker_role": "Codex Worker (Reply)",
         "worker_model": eff_rep_model,
@@ -2084,11 +2299,25 @@ def codex_blind_review(
     reasoning_effort: Optional[str] = "high",
     timeout_seconds: int = 600,
     research_line: Optional[str] = None,
+    project_name: Optional[str] = None,
+    track_kind: Optional[str] = None,
     spill_root: str = DEFAULT_SPILL_ROOT,
     codex_bin: str = DEFAULT_CODEX_BIN,
 ) -> Dict[str, Any]:
     vid = review_id or make_run_id("V")
-    skills_used, phase_used = _infer_aitp_metadata("blind_review", aitp_skills, "verify")
+    _rev_lbl, rev_tk, _, _ = infer_track(
+        {
+            "mandate_id": mandate_id,
+            "research_line": research_line or "",
+            "project_name": project_name or "",
+            "track_kind": track_kind or "",
+            "target_files": target_files,
+            "cwd": cwd,
+        },
+        Path(spill_root).resolve(),
+        cwd=cwd,
+    )
+    skills_used, phase_used = _infer_aitp_metadata("blind_review", aitp_skills, "verify", track_kind=rev_tk)
     lines = [
         f"# Independent Blind Review [{vid}] (Mandate [{mandate_id}])",
         f"You are an independent adversarial reviewer in {domain}.",
@@ -2133,6 +2362,8 @@ def codex_blind_review(
         ephemeral=True,
         timeout_seconds=timeout_seconds,
         research_line=research_line,
+        project_name=project_name,
+        track_kind=track_kind,
         spill_root=spill_root,
         codex_bin=codex_bin,
         raw_prompt_override="\n".join(lines) + "\n",
@@ -2183,16 +2414,24 @@ def fast_path_gate(
     gate_id: Optional[str] = None,
     aitp_skills: Optional[List[str]] = None,
     research_line: Optional[str] = None,
+    project_name: Optional[str] = None,
+    track_kind: Optional[str] = None,
     spill_root: str = DEFAULT_SPILL_ROOT,
 ) -> Dict[str, Any]:
     gid = gate_id or make_run_id("FP")
     cwd_path = Path(cwd).resolve()
-    norm_explicit_line = normalize_research_line(research_line, str(cwd_path))
+    norm_proj = normalize_project_track(project_name) if project_name else ""
+    norm_explicit_line = norm_proj or normalize_research_line(research_line, str(cwd_path))
     spill_root_path = Path(spill_root).resolve()
     run_dir = spill_root_path / gid
     run_dir.mkdir(parents=True, exist_ok=True)
 
-    skills_used, phase_used = _infer_aitp_metadata("fast_path_gate", aitp_skills, "verify")
+    _fp_lbl, fp_tk, _, _ = infer_track(
+        {"mandate_id": mandate_id, "research_line": norm_explicit_line, "project_name": norm_proj, "track_kind": track_kind or "", "cwd": str(cwd_path)},
+        spill_root_path,
+        cwd=str(cwd_path),
+    )
+    skills_used, phase_used = _infer_aitp_metadata("fast_path_gate", aitp_skills, "verify", track_kind=fp_tk)
     results: List[Dict[str, Any]] = []
     all_passed = True
     started_at = utc_now()
@@ -2294,6 +2533,8 @@ def fast_path_gate(
         "gate_id": gid,
         "mandate_id": mandate_id,
         "research_line": norm_explicit_line,
+        "project_name": norm_proj,
+        "track_kind": fp_tk,
         "parent_ticket_id": parent_ticket_id,
         "worker_role": "Fast Path Gate (Zero-LLM)",
         "worker_model": "0-LLM (bash/python)",
@@ -2978,8 +3219,9 @@ def _build_side_tools(
         }
     )
 
-    # 2. AITP Skills Invoked
+    # 2. AITP or Multi-Agent Collaboration Skills Invoked
     if skills_used:
+        has_aitp_sk = any(sk.startswith("aitp-") or sk.startswith("experimental-") for sk in skills_used)
         first_sk = (
             skills_used[0]
             .replace("aitp-human-", "")
@@ -2989,11 +3231,11 @@ def _build_side_tools(
         sk_label = f"{first_sk}+{len(skills_used) - 1}" if len(skills_used) > 1 else first_sk
         side.append(
             {
-                "icon": "🧭",
+                "icon": "🧭" if has_aitp_sk else "🤝",
                 "label": sk_label[:12],
                 "kind": "skill",
                 "status": "pass",
-                "detail_title": f"AITP 技能挂载 ({len(skills_used)})",
+                "detail_title": f"{'AITP 科研技能' if has_aitp_sk else '多Agent协同技能'} ({len(skills_used)})",
                 "detail_lines": [f"• {sk}" for sk in skills_used],
                 "open_file": "",
             }
@@ -3322,8 +3564,13 @@ def _compact_node(
     )
     lane = _classify_lane(kind, role, str(model))
     status = _node_status(summary)
+    node_cwd_early = str(summary.get("cwd") or str(spill_root.parent))
+    track_fields = _build_node_research_line_fields(summary, spill_root, node_cwd_early)
     skills_used, phase_used = _infer_aitp_metadata(
-        kind, summary.get("aitp_skills"), summary.get("aitp_phase")
+        kind,
+        summary.get("aitp_skills"),
+        summary.get("aitp_phase"),
+        track_kind=str(track_fields.get("track_kind") or "research"),
     )
 
     usage = summary.get("usage") or {}
@@ -3432,9 +3679,10 @@ def _build_node_research_line_fields(
     spill_root: Path,
     cwd: str,
 ) -> Dict[str, Any]:
-    r_line, r_ambig, r_exp = infer_research_line(summary_or_meta, spill_root, cwd=cwd)
+    r_line, r_tk, r_ambig, r_exp = infer_track(summary_or_meta, spill_root, cwd=cwd)
     return {
         "research_line": r_line,
+        "track_kind": r_tk,
         "research_line_ambiguous": r_ambig,
         "explicit_research_line": r_line if r_exp else "",
         "topic_label": r_line,
@@ -3531,11 +3779,15 @@ def _load_nodes_from_root(
         )
         act["worker_model"] = act_model
         act["reasoning_effort"] = act_effort
+        act_cwd = str(act.get("cwd") or str(spill_root.parent))
+        act_track = _build_node_research_line_fields({**act, "cwd": act_cwd}, spill_root, act_cwd)
         skills_used, phase_used = _infer_aitp_metadata(
-            akind, act.get("aitp_skills"), act.get("aitp_phase")
+            akind,
+            act.get("aitp_skills"),
+            act.get("aitp_phase"),
+            track_kind=str(act_track.get("track_kind") or "research"),
         )
         live_act = str(act.get("live_action") or act.get("task_preview") or "Running...")
-        act_cwd = str(act.get("cwd") or str(spill_root.parent))
         act_summary_stub = {
             "id": aid,
             "kind": akind,
@@ -4496,11 +4748,12 @@ def _build_mandate_loop_summary(mandate: Dict[str, Any]) -> Dict[str, Any]:
         status = "working"
         title = f"⏳ {mid} 实时进展 ({tier_badge})"
     elif loop_tier == "milestone":
+        is_proj_track = mandate.get("track_kind") == "project"
         if int_nodes:
-            loops_completed.append("✅ 主笔记收敛")
+            loops_completed.append("✅ 成果总装完成" if is_proj_track else "✅ 主笔记收敛")
             last_int = int_nodes[-1]
             conclusion = _clean_human_line(
-                str(last_int.get("response_preview") or last_int.get("outcome_line") or "闭环成果已收敛写入主笔记"),
+                str(last_int.get("response_preview") or last_int.get("outcome_line") or ("多支线成果已完成总装验收" if is_proj_track else "闭环成果已收敛写入主笔记")),
                 cwd=cwd,
                 max_len=145,
             )
@@ -4608,59 +4861,64 @@ def get_board_snapshot(
         raw_key = f"{n['spill_root']}::{n['mandate_id']}" if selected == "ALL" else n["mandate_id"]
         raw_mandates.setdefault(raw_key, []).append(n)
 
-    resolved_mandate_line: Dict[Tuple[str, str], Tuple[str, bool]] = {}
+    resolved_mandate_line: Dict[Tuple[str, str], Tuple[str, str, bool]] = {}
     for m_nodes in raw_mandates.values():
-        explicit_root = next(
-            (n["explicit_research_line"] for n in m_nodes if n.get("kind") == "mandate" and n.get("explicit_research_line")),
-            "",
+        exp_node = next(
+            (n for n in m_nodes if n.get("kind") == "mandate" and n.get("explicit_research_line")),
+            None,
+        ) or next(
+            (n for n in m_nodes if n.get("explicit_research_line")),
+            None,
         )
-        explicit_any = explicit_root or next(
-            (n["explicit_research_line"] for n in m_nodes if n.get("explicit_research_line")),
-            "",
-        )
-        if explicit_any:
-            u_line, u_ambig = explicit_any, False
+        if exp_node:
+            u_line = str(exp_node["explicit_research_line"])
+            u_tk = str(exp_node.get("track_kind") or "research")
+            u_ambig = False
         else:
             root_non_ambig = next(
                 (
-                    n["research_line"]
+                    n
                     for n in m_nodes
                     if n.get("kind") == "mandate"
                     and not n.get("research_line_ambiguous")
                     and n.get("research_line")
                 ),
-                "",
+                None,
             )
-            child_scientific = next(
+            child_real = next(
                 (
-                    n["research_line"]
+                    n
                     for n in m_nodes
                     if not n.get("research_line_ambiguous")
                     and n.get("research_line")
                     and n.get("research_line") != SYSTEM_TEST_RESEARCH_LINE
                 ),
-                "",
+                None,
             )
             child_any = next(
                 (
-                    n["research_line"]
+                    n
                     for n in m_nodes
                     if not n.get("research_line_ambiguous") and n.get("research_line")
                 ),
-                "",
+                None,
             )
-            chosen = root_non_ambig or child_scientific or child_any
-            if chosen:
-                u_line, u_ambig = chosen, False
+            chosen_n = root_non_ambig or child_real or child_any
+            if chosen_n:
+                u_line = str(chosen_n["research_line"])
+                u_tk = str(chosen_n.get("track_kind") or "research")
+                u_ambig = False
             else:
-                u_line = m_nodes[0].get("research_line") or AMBIGUOUS_RESEARCH_LINE
+                u_line = str(m_nodes[0].get("research_line") or AMBIGUOUS_RESEARCH_LINE)
+                u_tk = str(m_nodes[0].get("track_kind") or "ambiguous")
                 u_ambig = bool(m_nodes[0].get("research_line_ambiguous", u_line == AMBIGUOUS_RESEARCH_LINE))
 
         for n in m_nodes:
             n["research_line"] = u_line
             n["topic_label"] = u_line
+            n["track_kind"] = u_tk
             n["research_line_ambiguous"] = u_ambig
-            resolved_mandate_line[(n["spill_root"], n["mandate_id"])] = (u_line, u_ambig)
+            resolved_mandate_line[(n["spill_root"], n["mandate_id"])] = (u_line, u_tk, u_ambig)
 
     for act in all_active:
         act_root = str(act.get("spill_root") or "")
@@ -4674,10 +4932,12 @@ def get_board_snapshot(
         if matched:
             act["topic_label"] = matched[0]
             act["research_line"] = matched[0]
+            act["track_kind"] = matched[1]
         elif not act.get("topic_label"):
-            r_l, _, _ = infer_research_line(act, Path(act_root or DEFAULT_SPILL_ROOT), str(act.get("cwd") or ""))
+            r_l, r_tk, _, _ = infer_track(act, Path(act_root or DEFAULT_SPILL_ROOT), str(act.get("cwd") or ""))
             act["topic_label"] = r_l
             act["research_line"] = r_l
+            act["track_kind"] = r_tk
 
     roster, collab_summary = _build_division_summary(all_nodes, all_active, codex_src)
     aitp_telemetry = _build_aitp_telemetry(all_nodes, all_active)
@@ -4692,6 +4952,7 @@ def get_board_snapshot(
                 "mandate_id": mid,
                 "topic_label": n["topic_label"],
                 "research_line": n["research_line"],
+                "track_kind": n.get("track_kind") or "research",
                 "research_line_ambiguous": bool(n.get("research_line_ambiguous")),
                 "spill_root": n["spill_root"],
                 "cwd": n["cwd"],
@@ -4744,19 +5005,23 @@ def get_board_snapshot(
     topics_acc: Dict[str, Dict[str, Any]] = {}
     for m in mandates:
         tshort = str(m["research_line"] or m["topic_label"]).strip() or AMBIGUOUS_RESEARCH_LINE
+        tk = str(m.get("track_kind") or "research")
         m_act = sum(1 for n in m["nodes"] if n.get("status") == "working")
         if tshort not in topics_acc:
             topics_acc[tshort] = {
                 "topic": tshort,
                 "topic_label": tshort,
-                "is_test_topic": tshort == SYSTEM_TEST_RESEARCH_LINE,
-                "is_ambiguous": tshort == AMBIGUOUS_RESEARCH_LINE,
+                "track_kind": tk,
+                "is_test_topic": tk == "system_test" or tshort == SYSTEM_TEST_RESEARCH_LINE,
+                "is_ambiguous": tk == "ambiguous" or tshort == AMBIGUOUS_RESEARCH_LINE,
                 "mandate_count": 0,
                 "node_count": 0,
                 "active_count": 0,
                 "updated_at": "",
             }
         te = topics_acc[tshort]
+        if tk == "project" and te["track_kind"] not in ("research",):
+            te["track_kind"] = "project"
         te["mandate_count"] += 1
         te["node_count"] += len(m["nodes"])
         te["active_count"] += m_act
@@ -4785,6 +5050,7 @@ def get_board_snapshot(
         "roots": roots,
         "topics": topics_list,
         "available_research_lines": discover_research_lines(),
+        "available_project_tracks": discover_project_tracks(),
         "codex_source": codex_src,
         "gemini_default": {
             "model": DEFAULT_GEMINI_MODEL,

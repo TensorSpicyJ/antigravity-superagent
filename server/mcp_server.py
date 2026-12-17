@@ -18,6 +18,7 @@ App-only tools (hidden from model, callable by the UI iframe):
 
 from __future__ import annotations
 
+import importlib
 import json
 import os
 import sys
@@ -32,10 +33,25 @@ if str(THIS_DIR) not in sys.path:
 
 import engine  # noqa: E402
 
+_ENGINE_FILE = THIS_DIR / "engine.py"
+_ENGINE_MTIME: float = _ENGINE_FILE.stat().st_mtime if _ENGINE_FILE.exists() else 0.0
+
+
+def _ensure_fresh_engine() -> None:
+    """Hot-reload engine.py automatically if updated on disk during a long-lived stdio MCP session."""
+    global _ENGINE_MTIME
+    try:
+        cur = _ENGINE_FILE.stat().st_mtime
+        if cur != _ENGINE_MTIME:
+            importlib.reload(engine)
+            _ENGINE_MTIME = cur
+    except OSError:
+        pass
+
 
 SERVER_INFO = {
     "name": "codex-superagent",
-    "version": "1.1.1",
+    "version": "1.2.0",
 }
 
 SUPPORTED_PROTOCOL_VERSIONS = (
@@ -156,10 +172,22 @@ TOOLS: List[Dict[str, Any]] = [
                 "research_line": {
                     "type": "string",
                     "description": (
-                        "Canonical AITP research line name (e.g. '超薄CuC', '经典阴影', 'LSCO单层', "
-                        "'超导二极管', '超导磁性', '拓扑序', '非阿贝尔任意子'). NEVER pass repository folder "
-                        "names like 'experiment-data-center' or 'Playground'; ask the user if ambiguous."
+                        "For scientific research tasks: canonical AITP research line name (e.g. '超薄CuC', '经典阴影', "
+                        "'LSCO单层', '超导二极管', '超导磁性', '拓扑序', '非阿贝尔任意子'). NEVER pass shared repo "
+                        "folder names like 'experiment-data-center' or 'Playground'; ask the user if ambiguous."
                     ),
+                },
+                "project_name": {
+                    "type": "string",
+                    "description": (
+                        "For NON-research multi-agent engineering / general tasks: human-readable project or task track "
+                        "name (e.g. '反重力Superagent', '成长中枢 (Growth Hub)', '前端画布重构', '数据管道自动化')."
+                    ),
+                },
+                "track_kind": {
+                    "type": "string",
+                    "enum": ["auto", "research", "project"],
+                    "description": "Track category: 'research' for AITP scientific research lines, 'project' for non-research multi-agent engineering/general tasks, or 'auto' (default).",
                 },
                 "spill_root": {"type": "string"},
             },
@@ -210,8 +238,13 @@ TOOLS: List[Dict[str, Any]] = [
                 "timeout_seconds": {"type": "integer", "default": 600},
                 "research_line": {
                     "type": "string",
-                    "description": "Optional canonical AITP research line (e.g. '超薄CuC', '经典阴影'). Never use repo folder names.",
+                    "description": "Optional canonical AITP research line (for research tasks). Never use shared repo folder names.",
                 },
+                "project_name": {
+                    "type": "string",
+                    "description": "Optional project/task track name for non-research multi-agent engineering tasks.",
+                },
+                "track_kind": {"type": "string", "enum": ["auto", "research", "project"]},
                 "spill_root": {"type": "string"},
             },
         },
@@ -235,6 +268,8 @@ TOOLS: List[Dict[str, Any]] = [
                 "model": {"type": "string"},
                 "timeout_seconds": {"type": "integer", "default": 600},
                 "research_line": {"type": "string"},
+                "project_name": {"type": "string"},
+                "track_kind": {"type": "string", "enum": ["auto", "research", "project"]},
                 "spill_root": {"type": "string"},
             },
         },
@@ -270,6 +305,8 @@ TOOLS: List[Dict[str, Any]] = [
                 },
                 "timeout_seconds": {"type": "integer", "default": 600},
                 "research_line": {"type": "string"},
+                "project_name": {"type": "string"},
+                "track_kind": {"type": "string", "enum": ["auto", "research", "project"]},
                 "spill_root": {"type": "string"},
             },
         },
@@ -303,6 +340,8 @@ TOOLS: List[Dict[str, Any]] = [
                 "gate_id": {"type": "string"},
                 "aitp_skills": {"type": "array", "items": {"type": "string"}},
                 "research_line": {"type": "string"},
+                "project_name": {"type": "string"},
+                "track_kind": {"type": "string", "enum": ["auto", "research", "project"]},
                 "spill_root": {"type": "string"},
             },
         },
@@ -447,14 +486,15 @@ TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "app_set_mandate_research_line",
-        "title": "Set Mandate Research Line",
-        "description": "App-only UI action to confirm or reassign the canonical AITP research line for a Mandate.",
+        "title": "Set Mandate Research Line or Project Track",
+        "description": "App-only UI action to confirm or reassign the research line or non-research project track for a Mandate.",
         "inputSchema": {
             "type": "object",
             "required": ["mandate_id", "research_line"],
             "properties": {
                 "mandate_id": {"type": "string"},
                 "research_line": {"type": "string"},
+                "track_kind": {"type": "string"},
                 "spill_root": {"type": "string"},
             },
         },
@@ -476,6 +516,7 @@ def _load_app_html() -> str:
 
 def _call_tool(name: str, arguments: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]:
     """Return (model_text, structured_content)."""
+    _ensure_fresh_engine()
     args = dict(arguments or {})
 
     if name in ("open_superagent_board", "app_get_board_snapshot"):
@@ -546,10 +587,11 @@ def _call_tool(name: str, arguments: Dict[str, Any]) -> Tuple[str, Dict[str, Any
         upd = engine.set_mandate_research_line(
             mandate_id=args["mandate_id"],
             research_line=args["research_line"],
+            track_kind=args.get("track_kind"),
             spill_root=args.get("spill_root"),
         )
         snap = engine.get_board_snapshot()
-        return f"Set {upd['mandate_id']} research_line -> {upd['research_line']}", snap
+        return f"Set {upd['mandate_id']} ({upd['track_kind']}) -> {upd['research_line']}", snap
 
     raise ValueError(f"Unknown tool: {name}")
 

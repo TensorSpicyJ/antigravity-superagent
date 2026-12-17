@@ -149,6 +149,7 @@ interface SuperagentNode {
   spill_dir: string;
   spill_root: string;
   topic_label: string;
+  track_kind?: 'research' | 'project' | 'system_test' | 'ambiguous' | string;
 }
 
 interface DagNodeCoord {
@@ -248,6 +249,7 @@ interface MandateGroup {
   mandate_id: string;
   topic_label: string;
   research_line?: string;
+  track_kind?: 'research' | 'project' | 'system_test' | 'ambiguous' | string;
   research_line_ambiguous?: boolean;
   spill_root: string;
   cwd: string;
@@ -363,6 +365,7 @@ interface PapersHubSnapshot {
 interface ResearchLineSpec {
   slug: string;
   label: string;
+  track_kind?: string;
   status: string;
   description?: string;
 }
@@ -370,6 +373,7 @@ interface ResearchLineSpec {
 interface TopicSummary {
   topic: string;
   topic_label: string;
+  track_kind?: 'research' | 'project' | 'system_test' | 'ambiguous' | string;
   is_test_topic?: boolean;
   is_ambiguous?: boolean;
   mandate_count: number;
@@ -384,6 +388,7 @@ interface BoardSnapshot {
   roots: Array<{ path: string; label: string; updated_at: string }>;
   topics?: TopicSummary[];
   available_research_lines?: ResearchLineSpec[];
+  available_project_tracks?: ResearchLineSpec[];
   codex_source?: CodexSourceInfo;
   gemini_default?: { model: string; reasoning_effort: string; fleet?: GeminiModelSpec[] };
   active_count: number;
@@ -489,7 +494,7 @@ const state: {
   },
 };
 
-const app = new App({ name: '反重力 Superagent', version: '1.1.1' }, {});
+const app = new App({ name: '反重力 Superagent', version: '1.2.0' }, {});
 const nodeLookup = new Map<string, SuperagentNode>();
 const sideToolLookup = new Map<string, { node: SuperagentNode; tool: SideToolBlock }>();
 
@@ -500,7 +505,7 @@ function computeFingerprint(snap: BoardSnapshot): string {
   const mandateKey = (snap.mandates || [])
     .map(
       (m) =>
-        `${m.group_key}:${m.research_line || m.topic_label}:${m.nodes
+        `${m.group_key}:${m.track_kind || 'research'}:${m.research_line || m.topic_label}:${m.nodes
           .map(
             (n) =>
               `${n.id}:${n.status}:${n.worker_model || ''}:${n.reasoning_effort || ''}:${(n.side_tools || []).length}:${n.outcome_line || ''}`,
@@ -695,26 +700,45 @@ async function markPaperBindingSynced(paperId: string, bindingId: string) {
   }
 }
 
-async function reassignMandateResearchLine(mandateId: string, researchLine: string, spillRoot: string) {
-  if (!mandateId || !researchLine) return;
+async function reassignMandateResearchLine(
+  mandateId: string,
+  encodedSelection: string,
+  spillRoot: string,
+) {
+  if (!mandateId || !encodedSelection) return;
+  let trackKind = 'auto';
+  let targetLabel = encodedSelection;
+  if (encodedSelection.startsWith('project::')) {
+    trackKind = 'project';
+    targetLabel = encodedSelection.slice('project::'.length);
+  } else if (encodedSelection.startsWith('research::')) {
+    trackKind = 'research';
+    targetLabel = encodedSelection.slice('research::'.length);
+  } else if (encodedSelection.startsWith('system_test::')) {
+    trackKind = 'system_test';
+    targetLabel = encodedSelection.slice('system_test::'.length);
+  }
   try {
     const res = await app.callServerTool({
       name: 'app_set_mandate_research_line',
       arguments: {
         mandate_id: mandateId,
-        research_line: researchLine,
+        research_line: targetLabel,
+        track_kind: trackKind,
         spill_root: spillRoot || 'ALL',
       },
     });
     if (res?.structuredContent) {
-      state.selectedTopic = researchLine;
+      state.selectedTopic = targetLabel;
       state.userPinnedTopic = true;
       state.canvas.fittedTopic = '';
       applySnapshot(res.structuredContent, true);
-      showToast(`已将 ${mandateId} 归属到研究线：${researchLine}`);
+      showToast(
+        `已将 ${mandateId} 归属到${trackKind === 'project' ? '工程任务' : '研究线'}：${targetLabel}`,
+      );
     }
   } catch {
-    showToast('研究线归属修改失败，请刷新重试');
+    showToast('归属修改失败，请刷新重试');
   }
 }
 
@@ -843,11 +867,18 @@ function shortTopicOf(rawLabel?: string, cwd?: string): string {
   return '❓ 待确认研究线';
 }
 
-function topicIconOf(t: { topic: string; active_count?: number; is_test_topic?: boolean; is_ambiguous?: boolean }): string {
+function topicIconOf(t: {
+  topic: string;
+  track_kind?: string;
+  active_count?: number;
+  is_test_topic?: boolean;
+  is_ambiguous?: boolean;
+}): string {
   if ((t.active_count || 0) > 0) return '🟢';
-  if (t.is_ambiguous || t.topic.startsWith('❓')) return '❓';
-  if (t.is_test_topic || t.topic.startsWith('🧪')) return '🧪';
-  return '📂';
+  if (t.is_ambiguous || t.track_kind === 'ambiguous' || t.topic.startsWith('❓')) return '❓';
+  if (t.is_test_topic || t.track_kind === 'system_test' || t.topic.startsWith('🧪')) return '🧪';
+  if (t.track_kind === 'project') return '🛠️';
+  return '🔬';
 }
 
 function getAvailableTopics(snap: BoardSnapshot): TopicSummary[] {
@@ -896,20 +927,28 @@ function renderTopicTreeBar(snap: BoardSnapshot, currentTopic: string): string {
   return `
     <div class="topic-tree-bar">
       <div class="topic-tree-pills">
-        <span style="font-size:10.8px;color:var(--text-tertiary);font-weight:600;margin-right:2px">研究线进程树:</span>
+        <span style="font-size:10.8px;color:var(--text-tertiary);font-weight:600;margin-right:2px">独立进程树:</span>
         ${topics
           .map((t) => {
             const isSel = t.topic === currentTopic;
             const isRun = t.active_count > 0;
-            const isTest = Boolean(t.is_test_topic || t.topic.startsWith('🧪'));
-            const isAmbig = Boolean(t.is_ambiguous || t.topic.startsWith('❓'));
+            const isTest = Boolean(t.is_test_topic || t.track_kind === 'system_test' || t.topic.startsWith('🧪'));
+            const isAmbig = Boolean(t.is_ambiguous || t.track_kind === 'ambiguous' || t.topic.startsWith('❓'));
+            const isProj = t.track_kind === 'project';
             const icon = topicIconOf(t);
-            const cleanName = t.topic.replace(/^[🧪❓📂🟢]\s*/, '');
+            const cleanName = t.topic.replace(/^[🧪❓📂🟢🔬🛠️]\s*/, '');
+            const kindHint = isProj
+              ? '非科研 · 多Agent工程/通用任务'
+              : isTest
+                ? '系统测试样例'
+                : isAmbig
+                  ? '待确认归属'
+                  : 'AITP 科研研究线';
             return `
               <button
-                class="topic-tree-btn ${isSel ? 'active' : ''} ${isRun ? 'has-running' : ''} ${isTest ? 'is-test-topic' : ''} ${isAmbig ? 'is-ambiguous-topic' : ''}"
+                class="topic-tree-btn ${isSel ? 'active' : ''} ${isRun ? 'has-running' : ''} ${isProj ? 'is-project-topic' : ''} ${isTest ? 'is-test-topic' : ''} ${isAmbig ? 'is-ambiguous-topic' : ''}"
                 data-select-topic="${escapeHtml(t.topic)}"
-                title="切换到「${escapeHtml(cleanName)}」研究线的独立进程树"
+                title="切换到「${escapeHtml(cleanName)}」的独立进程树（${kindHint}）"
               >
                 <span>${icon} ${escapeHtml(cleanName)}</span>
                 <span class="status-chip">${t.mandate_count}任务 · ${t.node_count}节点${isRun ? ' · 运行中' : ''}</span>
@@ -1010,35 +1049,60 @@ function renderVerticalTimeTreeCanvas(snap: BoardSnapshot, currentTopic: string)
     const taskBranches = Math.ceil((dag.max_row || 0) + 1);
     const xCenterShift = ((maxBranches - taskBranches) * laneGapX) / 2;
 
-    // Task header band (shows canonical AITP research line + 1-click reassignment selector + elastic tier badge)
+    // Task header band (supports BOTH AITP scientific research lines AND non-research multi-agent project tracks)
     const shortTopic = shortTopicOf(m.research_line || m.topic_label, m.cwd);
     const isTaskWorking = m.nodes.some((n) => n.status === 'working');
-    const isAmbig = Boolean(m.research_line_ambiguous || shortTopic.startsWith('❓'));
+    const isAmbig = Boolean(m.research_line_ambiguous || m.track_kind === 'ambiguous' || shortTopic.startsWith('❓'));
+    const isProj = m.track_kind === 'project';
+    const isSysTest = m.track_kind === 'system_test' || shortTopic.startsWith('🧪');
     const tierCls = m.loop_tier || m.loop_summary?.loop_tier || 'explore';
     const tierBadge = m.tier_badge || m.loop_summary?.tier_badge || '';
-    const lineCatalog = (snap.available_research_lines || []).map((rl) => rl.label);
-    const lineChoices = [...new Set([...(isAmbig ? [shortTopic] : []), ...lineCatalog, shortTopic, '🧪 系统测试样例'])];
+
+    const researchCatalog = [...new Set([
+      ...(snap.available_research_lines || []).map((rl) => rl.label),
+      ...(!isProj && !isAmbig && !isSysTest ? [shortTopic] : []),
+    ])];
+    const projectCatalog = [...new Set([
+      ...(snap.available_project_tracks || []).map((pt) => pt.label),
+      ...snap.mandates.filter((om) => om.track_kind === 'project').map((om) => shortTopicOf(om.research_line || om.topic_label, om.cwd)),
+      ...(isProj ? [shortTopic] : []),
+    ])];
+    const kindPrefixLabel = isAmbig ? '归属:' : isProj ? '🛠️ 工程任务:' : isSysTest ? '归属:' : '🔬 研究线:';
 
     htmlItems.push(`
-      <div class="task-band ${isAmbig ? 'task-band-ambig' : ''}" style="top:${cursorY}px;${isTaskWorking ? 'border-color:var(--gemini);background:rgba(56,189,248,0.09);color:var(--text-primary)' : ''}">
+      <div class="task-band ${isAmbig ? 'task-band-ambig' : ''} ${isProj ? 'task-band-proj' : ''}" style="top:${cursorY}px;${isTaskWorking ? 'border-color:var(--gemini);background:rgba(56,189,248,0.09);color:var(--text-primary)' : ''}">
         <span style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
           ${isTaskWorking ? '<span style="color:var(--gemini);font-weight:700">🟢 实时运行 · </span>' : ''}
           <strong>${escapeHtml(m.mandate_id)}</strong>
-          <span>· 研究线:</span>
+          <span>· ${kindPrefixLabel}</span>
           <select
             class="line-retag-select ${isAmbig ? 'is-ambig' : ''}"
             data-retag-mandate="${escapeHtml(m.mandate_id)}"
             data-retag-root="${escapeHtml(m.spill_root)}"
-            title="自动识别当前研究线（点击可一键确认或更正归属研究线）"
+            title="自动识别当前归属（支持科研研究线与非科研多Agent工程任务，点击可一键切换）"
           >
-            ${lineChoices
-              .map(
-                (lbl) =>
-                  `<option value="${escapeHtml(lbl)}" ${lbl === shortTopic ? 'selected' : ''} ${lbl.startsWith('❓') ? 'disabled' : ''}>${escapeHtml(lbl)}</option>`,
-              )
-              .join('')}
+            ${isAmbig ? `<option value="${escapeHtml(shortTopic)}" selected disabled>${escapeHtml(shortTopic)}</option>` : ''}
+            <optgroup label="🔬 科研研究线 (AITP)">
+              ${researchCatalog
+                .map(
+                  (lbl) =>
+                    `<option value="research::${escapeHtml(lbl)}" ${!isProj && !isSysTest && lbl === shortTopic ? 'selected' : ''}>🔬 ${escapeHtml(lbl)}</option>`,
+                )
+                .join('')}
+            </optgroup>
+            <optgroup label="🛠️ 工程 / 通用多Agent任务">
+              ${projectCatalog
+                .map(
+                  (lbl) =>
+                    `<option value="project::${escapeHtml(lbl)}" ${isProj && lbl === shortTopic ? 'selected' : ''}>🛠️ ${escapeHtml(lbl)}</option>`,
+                )
+                .join('')}
+            </optgroup>
+            <optgroup label="🧪 系统测试">
+              <option value="system_test::🧪 系统测试样例" ${isSysTest ? 'selected' : ''}>🧪 系统测试样例</option>
+            </optgroup>
           </select>
-          ${isAmbig ? '<span class="ambig-hint">← 请确认归属研究线</span>' : ''}
+          ${isAmbig ? '<span class="ambig-hint">← 请选择研究线或工程任务</span>' : ''}
           ${tierBadge ? `<span class="tier-chip tier-${escapeHtml(tierCls)}">${escapeHtml(tierBadge)}</span>` : ''}
         </span>
         <span>${m.nodes.length} 节点 · ${m.total_duration_seconds}s</span>
@@ -2005,7 +2069,7 @@ function renderClickDrawer(node: SuperagentNode): string {
             <span class="status-chip">${escapeHtml(node.mandate_id)} · ${escapeHtml(node.topic_label)}</span>
           </div>
           <div style="display:flex;gap:6px">
-            <button data-open-research="${escapeHtml(node.cwd)}">research.md</button>
+            ${node.track_kind === 'project' ? '' : `<button data-open-research="${escapeHtml(node.cwd)}">research.md</button>`}
             <button id="close-drawer-btn">✕ 关闭</button>
           </div>
         </div>
@@ -2025,7 +2089,7 @@ function renderClickDrawer(node: SuperagentNode): string {
           <div>思考强度: <strong>${escapeHtml(formatEffortBadge(node.reasoning_effort, node.kind))}</strong></div>
           <div>权限: <strong>${escapeHtml(node.sandbox || 'Router/0-LLM')}</strong></div>
           <div>耗时 / Token: <strong>${node.duration_seconds || 0}s · ${formatTokens(node.tokens)}</strong></div>
-          <div>AITP: <strong>${escapeHtml((node.aitp_skills || []).join(', ') || '—')}</strong></div>
+          <div>${node.track_kind === 'project' ? '任务轨道' : 'AITP'}: <strong>${escapeHtml(node.track_kind === 'project' ? `🛠️ 工程任务 (${node.topic_label})` : (node.aitp_skills || []).join(', ') || '—')}</strong></div>
           <div>越权检测: <strong style="color:${authBad ? 'var(--err)' : 'var(--ok)'}">${authBad ? '告警' : 'CLEAN'}</strong></div>
         </div>
 
@@ -2231,11 +2295,14 @@ function render() {
           <span class="brand-dot ${snap.active_count > 0 ? 'working' : ''}"></span>
           <span class="brand-title">反重力 Superagent</span>
           <span class="status-chip">
-            ${
-              snap.active_count > 0
-                ? `实时运行中 (${snap.active_count})`
-                : `${availTopics.filter((t) => !t.is_test_topic).length || availTopics.length} 条研究线 · ${snap.total_nodes} 节点`
-            }
+            ${(() => {
+              if (snap.active_count > 0) return `实时运行中 (${snap.active_count})`;
+              const rCnt = availTopics.filter((t) => !t.is_test_topic && t.track_kind !== 'project').length;
+              const pCnt = availTopics.filter((t) => t.track_kind === 'project').length;
+              if (rCnt > 0 && pCnt > 0) return `${rCnt} 研究线 · ${pCnt} 工程任务 · ${snap.total_nodes} 节点`;
+              if (pCnt > 0) return `${pCnt} 工程任务 · ${snap.total_nodes} 节点`;
+              return `${rCnt || availTopics.length} 条研究线 · ${snap.total_nodes} 节点`;
+            })()}
           </span>
           ${
             snap.codex_source
@@ -2244,11 +2311,11 @@ function render() {
           }
         </div>
         <div class="controls">
-          <select id="root-select" title="切换当前研究线的独立进程树">
+          <select id="root-select" title="切换当前研究线或工程任务的独立进程树">
             ${availTopics
               .map((t) => {
                 const icon = topicIconOf(t);
-                const cleanName = t.topic.replace(/^[🧪❓📂🟢]\s*/, '');
+                const cleanName = t.topic.replace(/^[🧪❓📂🟢🔬🛠️]\s*/, '');
                 return `<option value="${escapeHtml(t.topic)}" ${currentTopic === t.topic ? 'selected' : ''}>${icon} ${escapeHtml(cleanName)} (${t.mandate_count}任务 · ${t.node_count}节点)</option>`;
               })
               .join('')}

@@ -1,6 +1,6 @@
 ---
 name: codex-collab
-description: Orchestrate multi-model collaboration between Antigravity (Gemini 4 family) and local Codex CLI (GPT-6.3-Astra / GPT-6.2-Sol / Terra / Luna) via the codex-superagent MCP server and unified Superagent dashboard. Use when revising scientific papers/theses & figure scripts, running manuscript claim-vs-data referee audits, or dispatching mathematical derivations, tight bound proofs, hard-core coding, complex debugging, symbolic/numerical verification scripts, and Lean 4 proof work. Do not invoke for trivial typo fixes or quick lookups.
+description: Orchestrate multi-model collaboration between Antigravity (Gemini 4 family) and local Codex CLI (GPT-6.3-Astra / GPT-6.2-Sol / Terra / Luna) via the codex-superagent MCP server and unified Superagent dashboard. Use for BOTH scientific research (paper/thesis/figure revisions, referee audits, mathematical derivations, tight bound proofs, symbolic/numerical checks, Lean 4) AND non-research multi-agent software engineering (multi-module feature development, frontend + backend parallel builds, complex root-cause debugging, automated test gates, and zero-history adversarial code reviews). Do not invoke for trivial typo fixes or quick lookups.
 ---
 
 # Gemini 4 × Codex Multi-Model Collaboration Protocol
@@ -38,4 +38,7 @@ Antigravity (**Gemini 4 family**) and local **Codex CLI** (`0.166.0+` via ChatGP
 - `open_superagent_board`, `record_agent_step`, `codex_dispatch`, `codex_reply`, `fast_path_gate`, `codex_blind_review`, `recall_lookup`, **`paper_status`**, **`paper_manage`**.
 - **Paper & Figure Guardrails**: Before dispatching a paper figure or manuscript ticket to Codex, call `paper_status(paper_id=..., include_brief=True)` and pass its `worker_guardrail_brief` (canonical active paths + locked sample/data-split redlines) into `extra_constraints` so Codex never edits a superseded folder or re-introduces excluded samples. After updating a figure slot, call `paper_manage(action="update_slot", ...)`.
 - For long `gpt-6.3-astra` (`high`/`xhigh`/`max`) runs that may exceed the 3-minute MCP RPC timeout, invoke `server/cli.py` (or `engine.*`) via `run_command`; it streams live `.active/<id>.json` telemetry identically to the dashboard.
+- **Dual-Track Tagging (`🔬 Research Line` vs `🛠️ Engineering Project`)**:
+  - On scientific tasks, pass `track_kind="research"` and `research_line="<canonical AITP line>"`.
+  - On **non-research multi-agent engineering / general tasks**, pass `track_kind="project"` and `project_name="<project or task name>"` (e.g. `"反重力Superagent"`, `"成长中枢 (Growth Hub)"`, `"全栈重构"`). The board renders a dedicated `🛠️ <project_name>` process tree and 5-lane division matrix without injecting physics AITP labels!
 - **Subscription Without Authority**: Workers never edit `research.md`, `STATE.md`, `AGENTS.md`, or `research-knowledge/`.

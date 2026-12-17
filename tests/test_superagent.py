@@ -594,6 +594,80 @@ class TestAntigravitySuperagent(unittest.TestCase):
                 else:
                     os.environ["SUPERAGENT_PAPERS_PATH"] = prev_papers_env
 
+    def test_non_research_multi_agent_project_tracks_and_clean_non_aitp_telemetry(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            standalone_app = td_path / "fullstack-portal"
+            standalone_app.mkdir(parents=True, exist_ok=True)
+            shared_ws = td_path / "Playground"
+            shared_ws.mkdir(parents=True, exist_ok=True)
+            spill = td_path / "superagent-runs"
+            os.environ["SUPERAGENT_REGISTRY_PATH"] = str(td_path / "roots_registry.json")
+            engine.DEFAULT_REGISTRY_PATH = os.environ["SUPERAGENT_REGISTRY_PATH"]
+
+            # 1) Standalone software project repo (no research.md) -> auto-detected as track_kind='project'
+            m_app = engine.record_agent_step(
+                step_id="M-APP-01",
+                kind="mandate",
+                mandate_id="M-APP-01",
+                loop_mode="quick_code",
+                summary_text="Parallel frontend + backend API refactor with unit test gate",
+                cwd=str(standalone_app),
+                spill_root=str(spill),
+            )
+            self.assertEqual(m_app["track_kind"], "project")
+            self.assertEqual(m_app["resolved_research_line"], "fullstack-portal")
+            self.assertFalse(m_app["research_line_ambiguous"])
+            # Must NOT inject physics AITP skills onto a pure software engineering task!
+            self.assertEqual(m_app["aitp_skills"], [])
+
+            engine.record_agent_step(
+                step_id="T-APP-UI",
+                kind="gemini_ticket",
+                mandate_id="M-APP-01",
+                parent_ticket_id="M-APP-01",
+                worker_role="Frontend Subagent (Gemini)",
+                worker_model="gemini-4-hydrogen",
+                reasoning_effort="high",
+                summary_text="Implemented responsive split-pane React layout",
+                cwd=str(standalone_app),
+                spill_root=str(spill),
+            )
+            engine.fast_path_gate(
+                checks=[{"name": "unit_suite", "command": "python3 -c 'assert 3 * 7 == 21'"}],
+                cwd=str(standalone_app),
+                mandate_id="M-APP-01",
+                parent_ticket_id="T-APP-UI",
+                gate_id="FP-APP-01",
+                spill_root=str(spill),
+            )
+
+            # 2) Explicit project_name inside shared Playground workspace -> track_kind='project'
+            m_infra = engine.record_agent_step(
+                step_id="M-INFRA-01",
+                kind="mandate",
+                mandate_id="M-INFRA-01",
+                track_kind="project",
+                project_name="飞书自动化流水线",
+                loop_mode="explore",
+                summary_text="Multi-agent webhook router and retry queue design",
+                cwd=str(shared_ws),
+                spill_root=str(spill),
+            )
+            self.assertEqual(m_infra["track_kind"], "project")
+            self.assertEqual(m_infra["resolved_research_line"], "飞书自动化流水线")
+
+            snap = engine.get_board_snapshot(spill_root=str(spill))
+            topics_by_name = {t["topic"]: t for t in snap["topics"]}
+            self.assertEqual(topics_by_name["fullstack-portal"]["track_kind"], "project")
+            self.assertEqual(topics_by_name["飞书自动化流水线"]["track_kind"], "project")
+
+            app_mandate = next(m for m in snap["mandates"] if m["mandate_id"] == "M-APP-01")
+            self.assertEqual(app_mandate["track_kind"], "project")
+            self.assertTrue(app_mandate["loop_summary"]["is_closed"])
+            for node in app_mandate["nodes"]:
+                self.assertEqual(node["aitp_skills"], [])
+
 
 if __name__ == "__main__":
     unittest.main()
