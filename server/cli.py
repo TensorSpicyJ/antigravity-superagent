@@ -51,6 +51,7 @@ def main(argv: List[str] | None = None) -> int:
     p_disp.add_argument("--worktree", action="store_true")
     p_disp.add_argument("--ephemeral", action="store_true")
     p_disp.add_argument("--timeout", type=int, default=600)
+    p_disp.add_argument("--research-line", default=None)
     p_disp.add_argument("--spill-root", default=engine.DEFAULT_SPILL_ROOT)
 
     p_rep = sub.add_parser("reply", help="Reply to an existing Codex thread")
@@ -62,6 +63,7 @@ def main(argv: List[str] | None = None) -> int:
     p_rep.add_argument("--ticket", default=None)
     p_rep.add_argument("--model", default=None)
     p_rep.add_argument("--timeout", type=int, default=600)
+    p_rep.add_argument("--research-line", default=None)
     p_rep.add_argument("--spill-root", default=engine.DEFAULT_SPILL_ROOT)
 
     p_rev = sub.add_parser("blind-review", help="Run independent read-only Codex blind review (V-xx)")
@@ -76,6 +78,7 @@ def main(argv: List[str] | None = None) -> int:
     p_rev.add_argument("--model", default=None)
     p_rev.add_argument("--effort", default="high")
     p_rev.add_argument("--timeout", type=int, default=600)
+    p_rev.add_argument("--research-line", default=None)
     p_rev.add_argument("--spill-root", default=engine.DEFAULT_SPILL_ROOT)
 
     p_fp = sub.add_parser("fast-path", help="Run deterministic zero-LLM Fast Path gate (FP-xx)")
@@ -84,6 +87,7 @@ def main(argv: List[str] | None = None) -> int:
     p_fp.add_argument("--mandate", default="M-00")
     p_fp.add_argument("--parent-ticket", default=None)
     p_fp.add_argument("--gate", default=None)
+    p_fp.add_argument("--research-line", default=None)
     p_fp.add_argument("--spill-root", default=engine.DEFAULT_SPILL_ROOT)
 
     p_step = sub.add_parser("record-step", help="Record a Gemini Mandate / Ticket / Integration step")
@@ -109,7 +113,13 @@ def main(argv: List[str] | None = None) -> int:
         default=None,
         help="Elastic loop tier (explore=M->T, quick_code=M->T->FP, milestone=full M->T->FP->V->INT)",
     )
+    p_step.add_argument("--research-line", default=None, help="Canonical AITP research line (e.g. 超薄CuC)")
     p_step.add_argument("--spill-root", default=engine.DEFAULT_SPILL_ROOT)
+
+    p_line = sub.add_parser("set-line", help="Assign or override canonical research line for a Mandate")
+    p_line.add_argument("--mandate", required=True)
+    p_line.add_argument("--research-line", required=True)
+    p_line.add_argument("--spill-root", default="ALL")
 
     p_rec = sub.add_parser("recall", help="Query Chain-of-Recall index")
     p_rec.add_argument("--id", dest="query_id", default=None)
@@ -141,6 +151,7 @@ def main(argv: List[str] | None = None) -> int:
     )
     p_pmgr.add_argument("--paper-id", required=True)
     p_pmgr.add_argument("--title", default=None)
+    p_pmgr.add_argument("--research-line", default=None)
     p_pmgr.add_argument("--stage", default=None)
     p_pmgr.add_argument("--slot-id", default=None)
     p_pmgr.add_argument("--slot-title", default=None)
@@ -182,6 +193,7 @@ def main(argv: List[str] | None = None) -> int:
             worktree=args.worktree,
             ephemeral=args.ephemeral,
             timeout_seconds=args.timeout,
+            research_line=args.research_line,
             spill_root=args.spill_root,
         )
     elif args.cmd == "reply":
@@ -194,6 +206,7 @@ def main(argv: List[str] | None = None) -> int:
             parent_ticket_id=args.parent_ticket,
             model=args.model,
             timeout_seconds=args.timeout,
+            research_line=args.research_line,
             spill_root=args.spill_root,
         )
     elif args.cmd == "blind-review":
@@ -209,6 +222,7 @@ def main(argv: List[str] | None = None) -> int:
             model=args.model,
             reasoning_effort=args.effort,
             timeout_seconds=args.timeout,
+            research_line=args.research_line,
             spill_root=args.spill_root,
         )
     elif args.cmd == "fast-path":
@@ -218,6 +232,7 @@ def main(argv: List[str] | None = None) -> int:
             mandate_id=args.mandate,
             parent_ticket_id=args.parent_ticket,
             gate_id=args.gate,
+            research_line=args.research_line,
             spill_root=args.spill_root,
         )
     elif args.cmd == "record-step":
@@ -239,6 +254,13 @@ def main(argv: List[str] | None = None) -> int:
             aitp_phase=args.aitp_phase,
             proposed_implication=args.implication,
             loop_mode=args.loop_mode,
+            research_line=args.research_line,
+            spill_root=args.spill_root,
+        )
+    elif args.cmd == "set-line":
+        res = engine.set_mandate_research_line(
+            mandate_id=args.mandate,
+            research_line=args.research_line,
             spill_root=args.spill_root,
         )
     elif args.cmd == "board-data":
@@ -257,6 +279,7 @@ def main(argv: List[str] | None = None) -> int:
             action=args.action,
             paper_id=args.paper_id,
             title=args.title,
+            research_line=args.research_line,
             stage=args.stage,
             slot_id=args.slot_id,
             slot_title=args.slot_title,

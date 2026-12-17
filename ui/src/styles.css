@@ -1532,3 +1532,49 @@ button.active-toggle {
   font-size: 11.5px;
   z-index: 100;
 }
+
+.topic-tree-btn.is-test-topic {
+  opacity: 0.72;
+  border-style: dashed;
+}
+
+.topic-tree-btn.is-test-topic.active {
+  opacity: 1;
+}
+
+.topic-tree-btn.is-ambiguous-topic {
+  border-color: rgba(234, 179, 8, 0.65);
+  background: rgba(234, 179, 8, 0.11);
+  color: #fde047;
+}
+
+.task-band.task-band-ambig {
+  border-color: rgba(234, 179, 8, 0.65);
+  background: rgba(234, 179, 8, 0.1);
+}
+
+.line-retag-select {
+  background: rgba(15, 23, 42, 0.72);
+  color: var(--text-primary);
+  border: 1px solid rgba(147, 197, 253, 0.34);
+  border-radius: 5px;
+  padding: 1px 5px;
+  font-size: 10.6px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.line-retag-select:hover {
+  border-color: var(--accent);
+}
+
+.line-retag-select.is-ambig {
+  border-color: rgba(234, 179, 8, 0.75);
+  color: #fde047;
+}
+
+.ambig-hint {
+  font-size: 10px;
+  font-weight: 700;
+  color: #fde047;
+}

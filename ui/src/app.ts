@@ -247,6 +247,8 @@ interface MandateGroup {
   group_key: string;
   mandate_id: string;
   topic_label: string;
+  research_line?: string;
+  research_line_ambiguous?: boolean;
   spill_root: string;
   cwd: string;
   summary: string;
@@ -319,6 +321,7 @@ interface PaperRevisionLogItem {
 interface ManagedPaper {
   paper_id: string;
   title: string;
+  research_line?: string;
   stage: string;
   venue_or_type?: string;
   cwd: string;
@@ -357,9 +360,18 @@ interface PapersHubSnapshot {
   papers: ManagedPaper[];
 }
 
+interface ResearchLineSpec {
+  slug: string;
+  label: string;
+  status: string;
+  description?: string;
+}
+
 interface TopicSummary {
   topic: string;
   topic_label: string;
+  is_test_topic?: boolean;
+  is_ambiguous?: boolean;
   mandate_count: number;
   node_count: number;
   active_count: number;
@@ -371,6 +383,7 @@ interface BoardSnapshot {
   selected_root: string;
   roots: Array<{ path: string; label: string; updated_at: string }>;
   topics?: TopicSummary[];
+  available_research_lines?: ResearchLineSpec[];
   codex_source?: CodexSourceInfo;
   gemini_default?: { model: string; reasoning_effort: string; fleet?: GeminiModelSpec[] };
   active_count: number;
@@ -476,7 +489,7 @@ const state: {
   },
 };
 
-const app = new App({ name: '反重力 Superagent', version: '1.1.0' }, {});
+const app = new App({ name: '反重力 Superagent', version: '1.1.1' }, {});
 const nodeLookup = new Map<string, SuperagentNode>();
 const sideToolLookup = new Map<string, { node: SuperagentNode; tool: SideToolBlock }>();
 
@@ -487,7 +500,7 @@ function computeFingerprint(snap: BoardSnapshot): string {
   const mandateKey = (snap.mandates || [])
     .map(
       (m) =>
-        `${m.group_key}:${m.nodes
+        `${m.group_key}:${m.research_line || m.topic_label}:${m.nodes
           .map(
             (n) =>
               `${n.id}:${n.status}:${n.worker_model || ''}:${n.reasoning_effort || ''}:${(n.side_tools || []).length}:${n.outcome_line || ''}`,
@@ -682,6 +695,29 @@ async function markPaperBindingSynced(paperId: string, bindingId: string) {
   }
 }
 
+async function reassignMandateResearchLine(mandateId: string, researchLine: string, spillRoot: string) {
+  if (!mandateId || !researchLine) return;
+  try {
+    const res = await app.callServerTool({
+      name: 'app_set_mandate_research_line',
+      arguments: {
+        mandate_id: mandateId,
+        research_line: researchLine,
+        spill_root: spillRoot || 'ALL',
+      },
+    });
+    if (res?.structuredContent) {
+      state.selectedTopic = researchLine;
+      state.userPinnedTopic = true;
+      state.canvas.fittedTopic = '';
+      applySnapshot(res.structuredContent, true);
+      showToast(`已将 ${mandateId} 归属到研究线：${researchLine}`);
+    }
+  } catch {
+    showToast('研究线归属修改失败，请刷新重试');
+  }
+}
+
 function basenameOf(p: string): string {
   const clean = String(p || '').replace(/\/+$/, '');
   const idx = clean.lastIndexOf('/');
@@ -783,13 +819,35 @@ function matchesHighlight(n: SuperagentNode): boolean {
   return true;
 }
 
+const SHARED_REPO_FOLDER_NAMES = new Set([
+  'experiment-data-center',
+  'playground',
+  'workspace',
+  'agent-workspace',
+  'superagent-runs',
+  'runs',
+  'tmp',
+]);
+
 function shortTopicOf(rawLabel?: string, cwd?: string): string {
   const cleaned = String(rawLabel || '')
     .replace(/\s*\/\s*runs$/, '')
     .trim();
-  if (cleaned && cleaned !== 'workspace / superagent-runs') return cleaned;
-  if (cwd) return basenameOf(cwd) || cleaned || 'default';
-  return cleaned || 'default';
+  if (cleaned && cleaned !== 'workspace / superagent-runs' && !SHARED_REPO_FOLDER_NAMES.has(cleaned.toLowerCase())) {
+    return cleaned;
+  }
+  if (cwd) {
+    const b = basenameOf(cwd);
+    if (b && !SHARED_REPO_FOLDER_NAMES.has(b.toLowerCase())) return b;
+  }
+  return '❓ 待确认研究线';
+}
+
+function topicIconOf(t: { topic: string; active_count?: number; is_test_topic?: boolean; is_ambiguous?: boolean }): string {
+  if ((t.active_count || 0) > 0) return '🟢';
+  if (t.is_ambiguous || t.topic.startsWith('❓')) return '❓';
+  if (t.is_test_topic || t.topic.startsWith('🧪')) return '🧪';
+  return '📂';
 }
 
 function getAvailableTopics(snap: BoardSnapshot): TopicSummary[] {
@@ -838,18 +896,22 @@ function renderTopicTreeBar(snap: BoardSnapshot, currentTopic: string): string {
   return `
     <div class="topic-tree-bar">
       <div class="topic-tree-pills">
-        <span style="font-size:10.8px;color:var(--text-tertiary);font-weight:600;margin-right:2px">独立课题树:</span>
+        <span style="font-size:10.8px;color:var(--text-tertiary);font-weight:600;margin-right:2px">研究线进程树:</span>
         ${topics
           .map((t) => {
             const isSel = t.topic === currentTopic;
             const isRun = t.active_count > 0;
+            const isTest = Boolean(t.is_test_topic || t.topic.startsWith('🧪'));
+            const isAmbig = Boolean(t.is_ambiguous || t.topic.startsWith('❓'));
+            const icon = topicIconOf(t);
+            const cleanName = t.topic.replace(/^[🧪❓📂🟢]\s*/, '');
             return `
               <button
-                class="topic-tree-btn ${isSel ? 'active' : ''} ${isRun ? 'has-running' : ''}"
+                class="topic-tree-btn ${isSel ? 'active' : ''} ${isRun ? 'has-running' : ''} ${isTest ? 'is-test-topic' : ''} ${isAmbig ? 'is-ambiguous-topic' : ''}"
                 data-select-topic="${escapeHtml(t.topic)}"
-                title="切换到 ${escapeHtml(t.topic)} 的独立进程树"
+                title="切换到「${escapeHtml(cleanName)}」研究线的独立进程树"
               >
-                <span>${isRun ? '🟢' : '📂'} ${escapeHtml(t.topic)}</span>
+                <span>${icon} ${escapeHtml(cleanName)}</span>
                 <span class="status-chip">${t.mandate_count}任务 · ${t.node_count}节点${isRun ? ' · 运行中' : ''}</span>
               </button>
             `;
@@ -948,16 +1010,35 @@ function renderVerticalTimeTreeCanvas(snap: BoardSnapshot, currentTopic: string)
     const taskBranches = Math.ceil((dag.max_row || 0) + 1);
     const xCenterShift = ((maxBranches - taskBranches) * laneGapX) / 2;
 
-    // Task header band (shows research line, elastic loop tier badge, and live running indicator)
-    const shortTopic = shortTopicOf(m.topic_label, m.cwd);
+    // Task header band (shows canonical AITP research line + 1-click reassignment selector + elastic tier badge)
+    const shortTopic = shortTopicOf(m.research_line || m.topic_label, m.cwd);
     const isTaskWorking = m.nodes.some((n) => n.status === 'working');
+    const isAmbig = Boolean(m.research_line_ambiguous || shortTopic.startsWith('❓'));
     const tierCls = m.loop_tier || m.loop_summary?.loop_tier || 'explore';
     const tierBadge = m.tier_badge || m.loop_summary?.tier_badge || '';
+    const lineCatalog = (snap.available_research_lines || []).map((rl) => rl.label);
+    const lineChoices = [...new Set([...(isAmbig ? [shortTopic] : []), ...lineCatalog, shortTopic, '🧪 系统测试样例'])];
+
     htmlItems.push(`
-      <div class="task-band" style="top:${cursorY}px;${isTaskWorking ? 'border-color:var(--gemini);background:rgba(56,189,248,0.09);color:var(--text-primary)' : ''}">
-        <span>
+      <div class="task-band ${isAmbig ? 'task-band-ambig' : ''}" style="top:${cursorY}px;${isTaskWorking ? 'border-color:var(--gemini);background:rgba(56,189,248,0.09);color:var(--text-primary)' : ''}">
+        <span style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
           ${isTaskWorking ? '<span style="color:var(--gemini);font-weight:700">🟢 实时运行 · </span>' : ''}
-          <strong>${escapeHtml(m.mandate_id)}</strong> · 📂 ${escapeHtml(shortTopic)}
+          <strong>${escapeHtml(m.mandate_id)}</strong>
+          <span>· 研究线:</span>
+          <select
+            class="line-retag-select ${isAmbig ? 'is-ambig' : ''}"
+            data-retag-mandate="${escapeHtml(m.mandate_id)}"
+            data-retag-root="${escapeHtml(m.spill_root)}"
+            title="自动识别当前研究线（点击可一键确认或更正归属研究线）"
+          >
+            ${lineChoices
+              .map(
+                (lbl) =>
+                  `<option value="${escapeHtml(lbl)}" ${lbl === shortTopic ? 'selected' : ''} ${lbl.startsWith('❓') ? 'disabled' : ''}>${escapeHtml(lbl)}</option>`,
+              )
+              .join('')}
+          </select>
+          ${isAmbig ? '<span class="ambig-hint">← 请确认归属研究线</span>' : ''}
           ${tierBadge ? `<span class="tier-chip tier-${escapeHtml(tierCls)}">${escapeHtml(tierBadge)}</span>` : ''}
         </span>
         <span>${m.nodes.length} 节点 · ${m.total_duration_seconds}s</span>
@@ -1698,6 +1779,7 @@ function renderPapersTab(snap: BoardSnapshot): string {
             return `
               <button class="paper-pill ${isAct ? 'active' : ''}" data-select-paper="${escapeHtml(p.paper_id)}">
                 <span>${escapeHtml(p.title)}</span>
+                ${p.research_line ? `<span class="status-chip">📂 ${escapeHtml(p.research_line)}</span>` : ''}
                 <span class="status-chip">${escapeHtml(p.stage)}</span>
                 <span class="badge ${stCnt > 0 ? 'badge-attention' : 'badge-pass'}">
                   ${stCnt > 0 ? `⚠ ${stCnt}待同步` : '✓ 一致'}
@@ -2149,7 +2231,11 @@ function render() {
           <span class="brand-dot ${snap.active_count > 0 ? 'working' : ''}"></span>
           <span class="brand-title">反重力 Superagent</span>
           <span class="status-chip">
-            ${snap.active_count > 0 ? `实时运行中 (${snap.active_count})` : `${availTopics.length} 独立课题 · ${snap.total_nodes} 节点`}
+            ${
+              snap.active_count > 0
+                ? `实时运行中 (${snap.active_count})`
+                : `${availTopics.filter((t) => !t.is_test_topic).length || availTopics.length} 条研究线 · ${snap.total_nodes} 节点`
+            }
           </span>
           ${
             snap.codex_source
@@ -2158,12 +2244,13 @@ function render() {
           }
         </div>
         <div class="controls">
-          <select id="root-select" title="切换当前课题的独立进程树">
+          <select id="root-select" title="切换当前研究线的独立进程树">
             ${availTopics
-              .map(
-                (t) =>
-                  `<option value="${escapeHtml(t.topic)}" ${currentTopic === t.topic ? 'selected' : ''}>${t.active_count > 0 ? '🟢 ' : '📂 '}${escapeHtml(t.topic)} (${t.mandate_count}任务 · ${t.node_count}节点)</option>`,
-              )
+              .map((t) => {
+                const icon = topicIconOf(t);
+                const cleanName = t.topic.replace(/^[🧪❓📂🟢]\s*/, '');
+                return `<option value="${escapeHtml(t.topic)}" ${currentTopic === t.topic ? 'selected' : ''}>${icon} ${escapeHtml(cleanName)} (${t.mandate_count}任务 · ${t.node_count}节点)</option>`;
+              })
               .join('')}
           </select>
           <button id="refresh-btn" title="刷新快照">↻</button>
@@ -2289,7 +2376,7 @@ function render() {
     vpEl.addEventListener('pointerdown', (ev) => {
       if (ev.button !== 0 && ev.button !== 1) return;
       const target = ev.target as HTMLElement | null;
-      if (target && target.closest('#canvas-hud')) return;
+      if (target && (target.closest('#canvas-hud') || target.closest('.line-retag-select'))) return;
       state.canvas.isDragging = true;
       state.canvas.didMove = false;
       state.canvas.startClientX = ev.clientX;
@@ -2503,6 +2590,19 @@ function render() {
       const bid = el.dataset.markPaperSynced || '';
       const pid = el.dataset.paperId || state.selectedPaperId || '';
       if (pid && bid) void markPaperBindingSynced(pid, bid);
+    });
+  });
+
+  document.querySelectorAll<HTMLSelectElement>('[data-retag-mandate]').forEach((sel) => {
+    sel.addEventListener('click', (ev) => ev.stopPropagation());
+    sel.addEventListener('change', (ev) => {
+      ev.stopPropagation();
+      const mid = sel.dataset.retagMandate || '';
+      const sr = sel.dataset.retagRoot || 'ALL';
+      const newLine = (ev.target as HTMLSelectElement).value;
+      if (mid && newLine && !newLine.startsWith('❓')) {
+        void reassignMandateResearchLine(mid, newLine, sr);
+      }
     });
   });
 }

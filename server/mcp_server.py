@@ -35,7 +35,7 @@ import engine  # noqa: E402
 
 SERVER_INFO = {
     "name": "codex-superagent",
-    "version": "1.1.0",
+    "version": "1.1.1",
 }
 
 SUPPORTED_PROTOCOL_VERSIONS = (
@@ -153,6 +153,14 @@ TOOLS: List[Dict[str, Any]] = [
                         "or 'auto' (default: infer from executed steps without forcing 5 steps)."
                     ),
                 },
+                "research_line": {
+                    "type": "string",
+                    "description": (
+                        "Canonical AITP research line name (e.g. '超薄CuC', '经典阴影', 'LSCO单层', "
+                        "'超导二极管', '超导磁性', '拓扑序', '非阿贝尔任意子'). NEVER pass repository folder "
+                        "names like 'experiment-data-center' or 'Playground'; ask the user if ambiguous."
+                    ),
+                },
                 "spill_root": {"type": "string"},
             },
         },
@@ -200,6 +208,10 @@ TOOLS: List[Dict[str, Any]] = [
                 "worktree": {"type": "boolean", "default": False},
                 "ephemeral": {"type": "boolean", "default": False},
                 "timeout_seconds": {"type": "integer", "default": 600},
+                "research_line": {
+                    "type": "string",
+                    "description": "Optional canonical AITP research line (e.g. '超薄CuC', '经典阴影'). Never use repo folder names.",
+                },
                 "spill_root": {"type": "string"},
             },
         },
@@ -222,6 +234,7 @@ TOOLS: List[Dict[str, Any]] = [
                 "parent_ticket_id": {"type": "string"},
                 "model": {"type": "string"},
                 "timeout_seconds": {"type": "integer", "default": 600},
+                "research_line": {"type": "string"},
                 "spill_root": {"type": "string"},
             },
         },
@@ -256,6 +269,7 @@ TOOLS: List[Dict[str, Any]] = [
                     "default": "high",
                 },
                 "timeout_seconds": {"type": "integer", "default": 600},
+                "research_line": {"type": "string"},
                 "spill_root": {"type": "string"},
             },
         },
@@ -288,6 +302,7 @@ TOOLS: List[Dict[str, Any]] = [
                 "parent_ticket_id": {"type": "string"},
                 "gate_id": {"type": "string"},
                 "aitp_skills": {"type": "array", "items": {"type": "string"}},
+                "research_line": {"type": "string"},
                 "spill_root": {"type": "string"},
             },
         },
@@ -355,6 +370,10 @@ TOOLS: List[Dict[str, Any]] = [
                 },
                 "paper_id": {"type": "string"},
                 "title": {"type": "string"},
+                "research_line": {
+                    "type": "string",
+                    "description": "Canonical AITP research line owning this paper (e.g. '超薄CuC').",
+                },
                 "stage": {"type": "string"},
                 "venue_or_type": {"type": "string"},
                 "cwd": {"type": "string"},
@@ -422,6 +441,21 @@ TOOLS: List[Dict[str, Any]] = [
             "properties": {
                 "paper_id": {"type": "string"},
                 "binding_id": {"type": "string"},
+            },
+        },
+        "_meta": APP_ONLY_META,
+    },
+    {
+        "name": "app_set_mandate_research_line",
+        "title": "Set Mandate Research Line",
+        "description": "App-only UI action to confirm or reassign the canonical AITP research line for a Mandate.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["mandate_id", "research_line"],
+            "properties": {
+                "mandate_id": {"type": "string"},
+                "research_line": {"type": "string"},
+                "spill_root": {"type": "string"},
             },
         },
         "_meta": APP_ONLY_META,
@@ -507,6 +541,15 @@ def _call_tool(name: str, arguments: Dict[str, Any]) -> Tuple[str, Dict[str, Any
         )
         snap = engine.get_board_snapshot()
         return f"Marked {args['paper_id']}::{args['binding_id']} synced", snap
+
+    if name == "app_set_mandate_research_line":
+        upd = engine.set_mandate_research_line(
+            mandate_id=args["mandate_id"],
+            research_line=args["research_line"],
+            spill_root=args.get("spill_root"),
+        )
+        snap = engine.get_board_snapshot()
+        return f"Set {upd['mandate_id']} research_line -> {upd['research_line']}", snap
 
     raise ValueError(f"Unknown tool: {name}")
 

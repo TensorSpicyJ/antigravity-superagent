@@ -515,6 +515,85 @@ class TestAntigravitySuperagent(unittest.TestCase):
             )
             self.assertEqual(synced["paper"]["stats"]["stale_bindings_count"], 0)
 
+    def test_canonical_research_line_auto_recognition_ambiguity_and_reassignment(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            shared_repo = td_path / "experiment-data-center"
+            shared_repo.mkdir(parents=True, exist_ok=True)
+            spill = td_path / "superagent-runs"
+            os.environ["SUPERAGENT_REGISTRY_PATH"] = str(td_path / "roots_registry.json")
+            engine.DEFAULT_REGISTRY_PATH = os.environ["SUPERAGENT_REGISTRY_PATH"]
+            prev_papers_env = os.environ.get("SUPERAGENT_PAPERS_PATH")
+            os.environ["SUPERAGENT_PAPERS_PATH"] = str(td_path / "empty_papers.json")
+            try:
+                # 1) CuC-1223 Mandate inside shared experiment-data-center -> MUST resolve to '超薄CuC', NEVER 'experiment-data-center'
+                m_cuc = engine.record_agent_step(
+                    step_id="M-P1-99",
+                    kind="mandate",
+                    mandate_id="M-P1-99",
+                    summary_text="Update CuC-1223 Fig. 2 R-T phase diagram and uncapped XRR thickness anchors",
+                    cwd=str(shared_repo),
+                    spill_root=str(spill),
+                )
+                self.assertEqual(m_cuc["resolved_research_line"], "超薄CuC")
+                self.assertFalse(m_cuc["research_line_ambiguous"])
+                self.assertNotEqual(m_cuc["resolved_research_line"], "experiment-data-center")
+
+                # Child Fast-Path step with generic command in experiment-data-center inherits '超薄CuC' from M-P1-99!
+                engine.fast_path_gate(
+                    checks=[{"name": "pdf_exists", "command": "python3 -c 'print(123)'"}],
+                    cwd=str(shared_repo),
+                    mandate_id="M-P1-99",
+                    parent_ticket_id="M-P1-99",
+                    gate_id="FP-99",
+                    spill_root=str(spill),
+                )
+
+                # 2) Ambiguous generic task inside shared experiment-data-center -> MUST flag ambiguous ('❓ 待确认研究线') + action_required
+                m_amb = engine.record_agent_step(
+                    step_id="M-GEN-01",
+                    kind="mandate",
+                    mandate_id="M-GEN-01",
+                    summary_text="Reformat raw transport curve CSV columns and check missing headers",
+                    cwd=str(shared_repo),
+                    spill_root=str(spill),
+                )
+                self.assertTrue(m_amb["research_line_ambiguous"])
+                self.assertEqual(m_amb["resolved_research_line"], engine.AMBIGUOUS_RESEARCH_LINE)
+                self.assertIn("action_required", m_amb)
+                self.assertIn("超薄CuC", m_amb["available_research_lines"])
+
+                snap1 = engine.get_board_snapshot(spill_root=str(spill))
+                by_mid = {m["mandate_id"]: m for m in snap1["mandates"]}
+                self.assertEqual(by_mid["M-P1-99"]["research_line"], "超薄CuC")
+                self.assertTrue(all(n["topic_label"] == "超薄CuC" for n in by_mid["M-P1-99"]["nodes"]))
+                self.assertEqual(by_mid["M-GEN-01"]["research_line"], engine.AMBIGUOUS_RESEARCH_LINE)
+                self.assertTrue(by_mid["M-GEN-01"]["research_line_ambiguous"])
+
+                # 3) Reject repo folder name if mistakenly passed, then reassign cleanly to user-confirmed line ('超薄CuC')
+                with self.assertRaises(ValueError):
+                    engine.set_mandate_research_line(
+                        mandate_id="M-GEN-01",
+                        research_line="experiment-data-center",
+                        spill_root=str(spill),
+                    )
+                reassigned = engine.set_mandate_research_line(
+                    mandate_id="M-GEN-01",
+                    research_line="cuc-superconducting",
+                    spill_root=str(spill),
+                )
+                self.assertEqual(reassigned["research_line"], "超薄CuC")
+
+                snap2 = engine.get_board_snapshot(spill_root=str(spill))
+                by_mid2 = {m["mandate_id"]: m for m in snap2["mandates"]}
+                self.assertEqual(by_mid2["M-GEN-01"]["research_line"], "超薄CuC")
+                self.assertFalse(by_mid2["M-GEN-01"]["research_line_ambiguous"])
+            finally:
+                if prev_papers_env is None:
+                    os.environ.pop("SUPERAGENT_PAPERS_PATH", None)
+                else:
+                    os.environ["SUPERAGENT_PAPERS_PATH"] = prev_papers_env
+
 
 if __name__ == "__main__":
     unittest.main()
