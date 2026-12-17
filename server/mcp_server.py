@@ -35,7 +35,7 @@ import engine  # noqa: E402
 
 SERVER_INFO = {
     "name": "codex-superagent",
-    "version": "1.0.0",
+    "version": "1.0.1",
 }
 
 SUPPORTED_PROTOCOL_VERSIONS = (

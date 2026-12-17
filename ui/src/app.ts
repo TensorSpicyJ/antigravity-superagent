@@ -59,6 +59,7 @@ interface ActiveRun {
   worker_model: string;
   reasoning_effort?: string;
   cwd: string;
+  topic_label?: string;
   started_at: string;
   elapsed_seconds: number;
   event_count?: number;
@@ -353,10 +354,20 @@ interface PapersHubSnapshot {
   papers: ManagedPaper[];
 }
 
+interface TopicSummary {
+  topic: string;
+  topic_label: string;
+  mandate_count: number;
+  node_count: number;
+  active_count: number;
+  updated_at: string;
+}
+
 interface BoardSnapshot {
   generated_at: string;
   selected_root: string;
   roots: Array<{ path: string; label: string; updated_at: string }>;
+  topics?: TopicSummary[];
   codex_source?: CodexSourceInfo;
   gemini_default?: { model: string; reasoning_effort: string; fleet?: GeminiModelSpec[] };
   active_count: number;
@@ -396,7 +407,7 @@ const state: {
   snapshot: BoardSnapshot | null;
   lastFingerprint: string;
   activeTab: TabId;
-  selectedRoot: string;
+  selectedTopic: string;
   selectedPaperId: string | null;
   chronologicalTasks: boolean;
   showSideTools: boolean;
@@ -413,9 +424,9 @@ const state: {
   snapshot: null,
   lastFingerprint: '',
   activeTab: 'tree',
-  selectedRoot: 'ALL',
+  selectedTopic: 'ALL',
   selectedPaperId: null,
-  chronologicalTasks: true,
+  chronologicalTasks: false,
   showSideTools: true,
   laneFilter: null,
   skillFilter: null,
@@ -428,7 +439,7 @@ const state: {
   toastText: null,
 };
 
-const app = new App({ name: '反重力 Superagent', version: '1.0.0' }, {});
+const app = new App({ name: '反重力 Superagent', version: '1.0.1' }, {});
 const nodeLookup = new Map<string, SuperagentNode>();
 const sideToolLookup = new Map<string, { node: SuperagentNode; tool: SideToolBlock }>();
 
@@ -503,8 +514,8 @@ app.ontoolinput = () => {};
 app.ontoolresult = (result) => {
   if (result?.structuredContent) {
     const sc = result.structuredContent as BoardSnapshot;
-    if (sc.selected_root && sc.selected_root !== 'ALL' && state.selectedRoot === 'ALL') {
-      void refreshBoard('ALL', true);
+    if (sc.selected_root && sc.selected_root !== 'ALL') {
+      void refreshBoard(true);
     } else {
       applySnapshot(sc, true);
     }
@@ -516,14 +527,13 @@ app.onhostcontextchanged = (ctx) => {
   if (ctx.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
 };
 
-async function refreshBoard(explicitRoot?: string, force = false) {
+async function refreshBoard(force = false) {
   if (state.inFlight) return;
   state.inFlight = true;
-  const targetRoot = explicitRoot ?? state.selectedRoot;
   try {
     const res = await app.callServerTool({
       name: 'app_get_board_snapshot',
-      arguments: { spill_root: targetRoot },
+      arguments: { spill_root: 'ALL' },
     });
     if (res?.structuredContent) {
       applySnapshot(res.structuredContent, force);
@@ -746,6 +756,15 @@ function matchesHighlight(n: SuperagentNode): boolean {
   return true;
 }
 
+function shortTopicOf(rawLabel?: string, cwd?: string): string {
+  const cleaned = String(rawLabel || '')
+    .replace(/\s*\/\s*runs$/, '')
+    .trim();
+  if (cleaned && cleaned !== 'workspace / superagent-runs') return cleaned;
+  if (cwd) return basenameOf(cwd) || cleaned || 'default';
+  return cleaned || 'default';
+}
+
 function renderActiveLiveStrip(snap: BoardSnapshot): string {
   if (!snap.active_runs || snap.active_runs.length === 0) return '';
   return `
@@ -756,6 +775,8 @@ function renderActiveLiveStrip(snap: BoardSnapshot): string {
             act.recent_actions && act.recent_actions.length > 0
               ? act.recent_actions[act.recent_actions.length - 1]
               : act.live_action || '正在执行…';
+          const actTopic = shortTopicOf(act.topic_label, act.cwd);
+          const isHiddenByFilter = state.selectedTopic !== 'ALL' && state.selectedTopic !== actTopic;
           return `
             <div class="live-banner-row">
               <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
@@ -763,11 +784,16 @@ function renderActiveLiveStrip(snap: BoardSnapshot): string {
                 <strong>实时运行: ${escapeHtml(act.id)}</strong>
                 <span class="model-pill ${modelPillClass(act.worker_model, act.kind)}">${escapeHtml(act.worker_model)}</span>
                 <span class="effort-pill ef-${escapeHtml(normalizeEffortKey(act.reasoning_effort, act.kind))}">${escapeHtml(formatEffortBadge(act.reasoning_effort, act.kind))}</span>
-                <span class="status-chip">${escapeHtml(act.worker_role)} · ${escapeHtml(act.mandate_id)}</span>
+                <span class="status-chip">📂 研究线: ${escapeHtml(actTopic)} · ${escapeHtml(act.mandate_id)}</span>
               </div>
-              <span class="status-chip" data-started-at="${escapeHtml(act.started_at)}">
-                ⏱ ${computeLiveElapsed(act.started_at)} · ${act.event_count || 0} events
-              </span>
+              <div style="display:flex;align-items:center;gap:6px">
+                <button class="${isHiddenByFilter ? 'active-toggle' : ''}" data-focus-topic="${escapeHtml(actTopic)}">
+                  ${isHiddenByFilter ? `🎯 切换到 ${escapeHtml(actTopic)}` : '🎯 定位进程树'}
+                </button>
+                <span class="status-chip" data-started-at="${escapeHtml(act.started_at)}">
+                  ⏱ ${computeLiveElapsed(act.started_at)} · ${act.event_count || 0} events
+                </span>
+              </div>
             </div>
             <div class="live-stream-tail">▸ ${escapeHtml(latest)}</div>
           `;
@@ -779,19 +805,24 @@ function renderActiveLiveStrip(snap: BoardSnapshot): string {
 
 /**
  * HOMEPAGE: Single Unified Vertical Time-Tree Process Graph
- * - Y-axis = chronological time flowing top -> bottom
- * - Each Block displays a 1-sentence goal/work description + concise outcome footer
+ * - Active & newest Mandates pin directly to the TOP of the canvas so live runs are never buried off-screen
+ * - Inside each Mandate, Y-axis = chronological time flowing top -> bottom
  * - Tool calls are mounted directly to the SIDE of each Block as mini-Blocks (hover for full detail)
- * - Sub-loop closures and Loop deliverable summaries are explicitly called out on the timeline
  */
 function renderVerticalTimeTreeCanvas(snap: BoardSnapshot): string {
   sideToolLookup.clear();
-  const mandatesRaw = [...snap.mandates];
-  if (mandatesRaw.length === 0) {
-    return `<div class="graph-viewport" style="display:flex;align-items:center;justify-content:center;color:var(--text-secondary)">暂无实时进程记录</div>`;
+  const mandatesFiltered = snap.mandates.filter(
+    (m) => state.selectedTopic === 'ALL' || shortTopicOf(m.topic_label, m.cwd) === state.selectedTopic,
+  );
+  if (mandatesFiltered.length === 0) {
+    return `<div class="graph-viewport" style="display:flex;align-items:center;justify-content:center;color:var(--text-secondary)">当前筛选研究线下暂无进程记录</div>`;
   }
 
-  const orderedMandates = state.chronologicalTasks ? [...mandatesRaw].reverse() : mandatesRaw;
+  const workingMandates = mandatesFiltered.filter((m) => m.nodes.some((n) => n.status === 'working'));
+  const finishedMandates = mandatesFiltered.filter((m) => !m.nodes.some((n) => n.status === 'working'));
+  const orderedMandates = state.chronologicalTasks
+    ? [...workingMandates, ...[...finishedMandates].reverse()]
+    : [...workingMandates, ...finishedMandates];
 
   const railW = 58;
   const blockW = 226;
@@ -824,14 +855,16 @@ function renderVerticalTimeTreeCanvas(snap: BoardSnapshot): string {
     const taskBranches = Math.ceil((dag.max_row || 0) + 1);
     const xCenterShift = ((maxBranches - taskBranches) * laneGapX) / 2;
 
-    // Task header band (shows elastic loop tier badge so lightweight 1/2-tier loops look naturally complete)
-    const shortTopic = m.topic_label.replace(/\s*\/\s*runs$/, '');
+    // Task header band (shows research line, elastic loop tier badge, and live running indicator)
+    const shortTopic = shortTopicOf(m.topic_label, m.cwd);
+    const isTaskWorking = m.nodes.some((n) => n.status === 'working');
     const tierCls = m.loop_tier || m.loop_summary?.loop_tier || 'explore';
     const tierBadge = m.tier_badge || m.loop_summary?.tier_badge || '';
     htmlItems.push(`
-      <div class="task-band" style="top:${cursorY}px">
+      <div class="task-band" style="top:${cursorY}px;${isTaskWorking ? 'border-color:var(--gemini);background:rgba(56,189,248,0.09);color:var(--text-primary)' : ''}">
         <span>
-          <strong>${escapeHtml(m.mandate_id)}</strong> · ${escapeHtml(shortTopic)}
+          ${isTaskWorking ? '<span style="color:var(--gemini);font-weight:700">🟢 实时运行 · </span>' : ''}
+          <strong>${escapeHtml(m.mandate_id)}</strong> · 📂 ${escapeHtml(shortTopic)}
           ${tierBadge ? `<span class="tier-chip tier-${escapeHtml(tierCls)}">${escapeHtml(tierBadge)}</span>` : ''}
         </span>
         <span>${m.nodes.length} 节点 · ${m.total_duration_seconds}s</span>
@@ -1949,12 +1982,21 @@ function render() {
           }
         </div>
         <div class="controls">
-          <select id="root-select" title="课题筛选">
-            <option value="ALL" ${state.selectedRoot === 'ALL' ? 'selected' : ''}>全部课题 (${snap.roots.length})</option>
-            ${snap.roots
+          <select id="root-select" title="按研究线筛选">
+            <option value="ALL" ${state.selectedTopic === 'ALL' ? 'selected' : ''}>全部研究线 (${(snap.topics || []).length || snap.roots.length})</option>
+            ${(snap.topics && snap.topics.length > 0
+              ? snap.topics.map((t) => ({
+                  val: t.topic,
+                  text: `${t.active_count > 0 ? '🟢 ' : ''}${t.topic} (${t.mandate_count}任务${t.active_count > 0 ? ` · 运行中` : ''})`,
+                }))
+              : snap.roots.map((r) => {
+                  const st = shortTopicOf(r.label);
+                  return { val: st, text: st };
+                })
+            )
               .map(
-                (r) =>
-                  `<option value="${escapeHtml(r.path)}" ${state.selectedRoot === r.path ? 'selected' : ''}>${escapeHtml(r.label.replace(/\s*\/\s*runs$/, ''))}</option>`,
+                (opt) =>
+                  `<option value="${escapeHtml(opt.val)}" ${state.selectedTopic === opt.val ? 'selected' : ''}>${escapeHtml(opt.text)}</option>`,
               )
               .join('')}
           </select>
@@ -1974,7 +2016,7 @@ function render() {
           state.activeTab === 'tree'
             ? `<div class="controls">
                 <button class="${state.showSideTools ? 'active-toggle' : ''}" id="toggle-tools-btn" title="显示/隐藏节点右侧的工具调用小方块">🛠️ 侧边工具</button>
-                <button id="toggle-order-btn" title="切换纵向时间顺序">${state.chronologicalTasks ? '↓ 时间正序' : '↑ 最新置顶'}</button>
+                <button id="toggle-order-btn" title="切换历史任务排列顺序（正在运行的任务始终置顶）">${state.chronologicalTasks ? '↓ 历史时间正序' : '↑ 运行中/最新置顶'}</button>
               </div>`
             : ''
         }
@@ -2022,13 +2064,26 @@ function render() {
 
   document.getElementById('root-select')?.addEventListener('change', (ev) => {
     const val = (ev.target as HTMLSelectElement).value;
-    state.selectedRoot = val;
+    state.selectedTopic = val;
     state.drawerNodeKey = null;
-    void refreshBoard(val, true);
+    render();
   });
 
   document.getElementById('refresh-btn')?.addEventListener('click', () => {
-    void refreshBoard(undefined, true);
+    void refreshBoard(true);
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-focus-topic]').forEach((el) => {
+    el.addEventListener('click', () => {
+      const tp = el.dataset.focusTopic || 'ALL';
+      state.activeTab = 'tree';
+      if (state.selectedTopic !== 'ALL' && state.selectedTopic !== tp) {
+        state.selectedTopic = tp;
+      }
+      render();
+      const vp = document.getElementById('graph-viewport');
+      if (vp) vp.scrollTop = 0;
+    });
   });
 
   document.getElementById('clear-filter-btn')?.addEventListener('click', () => {
@@ -2227,7 +2282,7 @@ async function boot() {
   state.canMessage = Boolean(caps && 'message' in caps && caps.message);
   state.canUpdateContext = Boolean(caps && 'updateModelContext' in caps && caps.updateModelContext);
 
-  await refreshBoard('ALL', true);
+  await refreshBoard(true);
 
   const loop = async () => {
     if (document.visibilityState === 'visible') {

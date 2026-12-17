@@ -536,6 +536,20 @@ def _infer_root_label(root: Path) -> str:
     return root.name or str(root)
 
 
+def _infer_topic_label(spill_root: Path, cwd: Optional[str] = None) -> str:
+    """Derive human-meaningful research-line label from (spill_root, cwd) even when sharing default superagent-runs."""
+    base_label = _infer_root_label(spill_root)
+    if spill_root.name == "superagent-runs" and cwd:
+        try:
+            cp = Path(_normalize_cross_os_path(cwd))
+            cname = cp.name.strip()
+            if cname and cname.lower() not in ("playground", "workspace", "agent-workspace", "runs", "tmp"):
+                return f"{cname} / runs"
+        except Exception:
+            pass
+    return base_label
+
+
 def list_registered_roots(include_root: Optional[str] = None) -> List[Dict[str, str]]:
     reg_path = Path(DEFAULT_REGISTRY_PATH)
     seen: Dict[str, Dict[str, str]] = {}
@@ -688,7 +702,7 @@ def _read_active_runs(spill_root: Path) -> List[Dict[str, Any]]:
         started_ep = _parse_iso_epoch(str(rec.get("started_at") or ""))
         rec["elapsed_seconds"] = round(max(0.0, now_epoch - started_ep), 1) if started_ep else 0.0
         rec["spill_root"] = str(spill_root)
-        rec["topic_label"] = _infer_root_label(spill_root)
+        rec["topic_label"] = _infer_topic_label(spill_root, str(rec.get("cwd") or ""))
         active.append(rec)
     return active
 
@@ -1345,6 +1359,7 @@ def codex_dispatch(
         {
             "kind": active_kind,
             "mandate_id": mandate_id,
+            "parent_ticket_id": parent_ticket_id,
             "worker_role": worker_role,
             "worker_model": eff_model,
             "reasoning_effort": eff_effort,
@@ -1758,6 +1773,7 @@ def fast_path_gate(
         {
             "kind": "fast_path_gate",
             "mandate_id": mandate_id,
+            "parent_ticket_id": parent_ticket_id,
             "worker_role": "Fast Path Gate (Zero-LLM)",
             "worker_model": "0-LLM (bash/python)",
             "reasoning_effort": "deterministic",
@@ -2697,7 +2713,7 @@ def _compact_node(
         "spill_dir": summary.get("spill_dir") or str(spill_root / nid),
         "response_path": summary.get("response_path") or "",
         "spill_root": str(spill_root),
-        "topic_label": _infer_root_label(spill_root),
+        "topic_label": _infer_topic_label(spill_root, str(node_cwd)),
     }
 
 
@@ -2751,6 +2767,37 @@ def _load_nodes_from_root(
                 cn = _compact_node(raw_summary, spill_root, csrc)
                 cn["_seq"] = seq_idx
                 nodes_by_id[rid] = cn
+
+    # Auto-retire non-PID Mandate framing markers once downstream child steps already exist under that Mandate
+    filtered_active: List[Dict[str, Any]] = []
+    for act in active_runs:
+        aid = str(act.get("id") or "")
+        akind = str(act.get("kind") or "")
+        mid = str(act.get("mandate_id") or aid)
+        if akind == "mandate" and not act.get("pid"):
+            has_children = any(
+                (nid != aid and n.get("mandate_id") == mid) for nid, n in nodes_by_id.items()
+            ) or any(
+                (str(other.get("id") or "") != aid and str(other.get("mandate_id") or "") == mid)
+                for other in active_runs
+            )
+            if has_children:
+                _finish_active_run(_active_marker_path(spill_root, aid))
+                sum_p = spill_root / aid / "summary.json"
+                if sum_p.exists():
+                    try:
+                        sd = json.loads(sum_p.read_text(encoding="utf-8"))
+                        if sd.get("status") == "active":
+                            sd["status"] = "done"
+                            sd["finished_at"] = sd.get("started_at") or utc_now()
+                            sum_p.write_text(json.dumps(sd, indent=2, ensure_ascii=False), encoding="utf-8")
+                            nodes_by_id[aid] = _compact_node(sd, spill_root, csrc)
+                            nodes_by_id[aid]["_seq"] = -1
+                    except Exception:
+                        pass
+                continue
+        filtered_active.append(act)
+    active_runs = filtered_active
 
     for act in active_runs:
         aid = str(act.get("id") or "ACTIVE")
@@ -2831,7 +2878,7 @@ def _load_nodes_from_root(
             "spill_dir": str(spill_root / aid),
             "response_path": "",
             "spill_root": str(spill_root),
-            "topic_label": _infer_root_label(spill_root),
+            "topic_label": _infer_topic_label(spill_root, act_cwd),
             "_seq": 999999,
         }
 
@@ -3305,7 +3352,23 @@ def _build_mandate_logic_tree(mandate: Dict[str, Any]) -> Dict[str, Any]:
                 ek = "dispatch"
 
         elif kind in ("ticket", "gemini_ticket"):
-            p = exp_parent if exp_parent else (root_id if root_id in nodes_by_id else None)
+            if exp_parent:
+                p = exp_parent
+            else:
+                prev_id = seen_ids[-1] if seen_ids else None
+                prev_node = nodes_by_id.get(prev_id) if prev_id else None
+                if (
+                    prev_id
+                    and prev_node
+                    and len(children_map.get(prev_id, [])) == 0
+                    and (
+                        (prev_node.get("kind") == "fast_path_gate" and prev_node.get("status") == "fail")
+                        or (prev_node.get("kind") == "blind_review" and prev_node.get("status") in ("revise", "block"))
+                    )
+                ):
+                    p = prev_id
+                else:
+                    p = root_id if root_id in nodes_by_id else None
             p_node = nodes_by_id.get(p) if p else None
             if (
                 p_node
@@ -3810,7 +3873,39 @@ def get_board_snapshot(
         m["loop_tier"] = m["loop_summary"]["loop_tier"]
         m["tier_badge"] = m["loop_summary"]["tier_badge"]
 
-    mandates = sorted(mandates_map.values(), key=lambda m: m["updated_at"], reverse=True)
+    mandates = sorted(
+        mandates_map.values(),
+        key=lambda m: (
+            1 if any(n.get("status") == "working" for n in m["nodes"]) else 0,
+            m["updated_at"],
+        ),
+        reverse=True,
+    )
+    topics_acc: Dict[str, Dict[str, Any]] = {}
+    for m in mandates:
+        tshort = str(m["topic_label"]).replace(" / runs", "").strip() or m["topic_label"]
+        m_act = sum(1 for n in m["nodes"] if n.get("status") == "working")
+        if tshort not in topics_acc:
+            topics_acc[tshort] = {
+                "topic": tshort,
+                "topic_label": m["topic_label"],
+                "mandate_count": 0,
+                "node_count": 0,
+                "active_count": 0,
+                "updated_at": "",
+            }
+        te = topics_acc[tshort]
+        te["mandate_count"] += 1
+        te["node_count"] += len(m["nodes"])
+        te["active_count"] += m_act
+        if m["updated_at"] >= te["updated_at"]:
+            te["updated_at"] = m["updated_at"]
+    topics_list = sorted(
+        topics_acc.values(),
+        key=lambda t: (1 if t["active_count"] > 0 else 0, t["updated_at"]),
+        reverse=True,
+    )
+
     timeline = sorted(
         all_nodes,
         key=lambda n: (1 if n.get("status") == "working" else 0, n.get("finished_at") or n.get("started_at") or ""),
@@ -3821,6 +3916,7 @@ def get_board_snapshot(
         "generated_at": utc_now(),
         "selected_root": selected,
         "roots": roots,
+        "topics": topics_list,
         "codex_source": codex_src,
         "gemini_default": {
             "model": DEFAULT_GEMINI_MODEL,
