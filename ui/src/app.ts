@@ -408,6 +408,7 @@ const state: {
   lastFingerprint: string;
   activeTab: TabId;
   selectedTopic: string;
+  userPinnedTopic: boolean;
   selectedPaperId: string | null;
   chronologicalTasks: boolean;
   showSideTools: boolean;
@@ -424,9 +425,10 @@ const state: {
   snapshot: null,
   lastFingerprint: '',
   activeTab: 'tree',
-  selectedTopic: 'ALL',
+  selectedTopic: '',
+  userPinnedTopic: false,
   selectedPaperId: null,
-  chronologicalTasks: false,
+  chronologicalTasks: true,
   showSideTools: true,
   laneFilter: null,
   skillFilter: null,
@@ -439,7 +441,7 @@ const state: {
   toastText: null,
 };
 
-const app = new App({ name: '反重力 Superagent', version: '1.0.1' }, {});
+const app = new App({ name: '反重力 Superagent', version: '1.0.2' }, {});
 const nodeLookup = new Map<string, SuperagentNode>();
 const sideToolLookup = new Map<string, { node: SuperagentNode; tool: SideToolBlock }>();
 
@@ -765,7 +767,75 @@ function shortTopicOf(rawLabel?: string, cwd?: string): string {
   return cleaned || 'default';
 }
 
-function renderActiveLiveStrip(snap: BoardSnapshot): string {
+function getAvailableTopics(snap: BoardSnapshot): TopicSummary[] {
+  if (snap.topics && snap.topics.length > 0) return snap.topics;
+  const map = new Map<string, TopicSummary>();
+  for (const m of snap.mandates) {
+    const tp = shortTopicOf(m.topic_label, m.cwd);
+    const act = m.nodes.filter((n) => n.status === 'working').length;
+    const prev = map.get(tp) || {
+      topic: tp,
+      topic_label: m.topic_label,
+      mandate_count: 0,
+      node_count: 0,
+      active_count: 0,
+      updated_at: '',
+    };
+    prev.mandate_count += 1;
+    prev.node_count += m.nodes.length;
+    prev.active_count += act;
+    if (m.updated_at >= prev.updated_at) prev.updated_at = m.updated_at;
+    map.set(tp, prev);
+  }
+  return [...map.values()];
+}
+
+function resolveCurrentTopic(snap: BoardSnapshot): string {
+  const topics = getAvailableTopics(snap);
+  if (topics.length === 0) return '';
+  const validNames = new Set(topics.map((t) => t.topic));
+  const runningTopic = topics.find((t) => t.active_count > 0);
+  if (!state.userPinnedTopic) {
+    const autoPick = runningTopic ? runningTopic.topic : topics[0].topic;
+    state.selectedTopic = autoPick;
+    return autoPick;
+  }
+  if (state.selectedTopic && validNames.has(state.selectedTopic)) {
+    return state.selectedTopic;
+  }
+  state.selectedTopic = (runningTopic || topics[0]).topic;
+  return state.selectedTopic;
+}
+
+function renderTopicTreeBar(snap: BoardSnapshot, currentTopic: string): string {
+  const topics = getAvailableTopics(snap);
+  if (topics.length === 0) return '';
+  return `
+    <div class="topic-tree-bar">
+      <div class="topic-tree-pills">
+        <span style="font-size:10.8px;color:var(--text-tertiary);font-weight:600;margin-right:2px">独立课题树:</span>
+        ${topics
+          .map((t) => {
+            const isSel = t.topic === currentTopic;
+            const isRun = t.active_count > 0;
+            return `
+              <button
+                class="topic-tree-btn ${isSel ? 'active' : ''} ${isRun ? 'has-running' : ''}"
+                data-select-topic="${escapeHtml(t.topic)}"
+                title="切换到 ${escapeHtml(t.topic)} 的独立进程树"
+              >
+                <span>${isRun ? '🟢' : '📂'} ${escapeHtml(t.topic)}</span>
+                <span class="status-chip">${t.mandate_count}任务 · ${t.node_count}节点${isRun ? ' · 运行中' : ''}</span>
+              </button>
+            `;
+          })
+          .join('')}
+      </div>
+    </div>
+  `;
+}
+
+function renderActiveLiveStrip(snap: BoardSnapshot, currentTopic: string): string {
   if (!snap.active_runs || snap.active_runs.length === 0) return '';
   return `
     <section class="live-banner">
@@ -776,7 +846,7 @@ function renderActiveLiveStrip(snap: BoardSnapshot): string {
               ? act.recent_actions[act.recent_actions.length - 1]
               : act.live_action || '正在执行…';
           const actTopic = shortTopicOf(act.topic_label, act.cwd);
-          const isHiddenByFilter = state.selectedTopic !== 'ALL' && state.selectedTopic !== actTopic;
+          const isOtherTopic = currentTopic !== actTopic;
           return `
             <div class="live-banner-row">
               <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
@@ -784,11 +854,11 @@ function renderActiveLiveStrip(snap: BoardSnapshot): string {
                 <strong>实时运行: ${escapeHtml(act.id)}</strong>
                 <span class="model-pill ${modelPillClass(act.worker_model, act.kind)}">${escapeHtml(act.worker_model)}</span>
                 <span class="effort-pill ef-${escapeHtml(normalizeEffortKey(act.reasoning_effort, act.kind))}">${escapeHtml(formatEffortBadge(act.reasoning_effort, act.kind))}</span>
-                <span class="status-chip">📂 研究线: ${escapeHtml(actTopic)} · ${escapeHtml(act.mandate_id)}</span>
+                <span class="status-chip">📂 课题: ${escapeHtml(actTopic)} · ${escapeHtml(act.mandate_id)}</span>
               </div>
               <div style="display:flex;align-items:center;gap:6px">
-                <button class="${isHiddenByFilter ? 'active-toggle' : ''}" data-focus-topic="${escapeHtml(actTopic)}">
-                  ${isHiddenByFilter ? `🎯 切换到 ${escapeHtml(actTopic)}` : '🎯 定位进程树'}
+                <button class="${isOtherTopic ? 'active-toggle' : ''}" data-focus-topic="${escapeHtml(actTopic)}">
+                  ${isOtherTopic ? `🎯 切到 ${escapeHtml(actTopic)} 进程树` : '🎯 定位当前节点'}
                 </button>
                 <span class="status-chip" data-started-at="${escapeHtml(act.started_at)}">
                   ⏱ ${computeLiveElapsed(act.started_at)} · ${act.event_count || 0} events
@@ -804,25 +874,23 @@ function renderActiveLiveStrip(snap: BoardSnapshot): string {
 }
 
 /**
- * HOMEPAGE: Single Unified Vertical Time-Tree Process Graph
- * - Active & newest Mandates pin directly to the TOP of the canvas so live runs are never buried off-screen
- * - Inside each Mandate, Y-axis = chronological time flowing top -> bottom
+ * HOMEPAGE: Per-Topic Dedicated Vertical Time-Tree Process Graph
+ * - Strictly 1 Research Topic = 1 Isolated Process Tree (different topics NEVER mix on one tree!)
+ * - Inside the selected topic, Y-axis = chronological time flowing top -> bottom
  * - Tool calls are mounted directly to the SIDE of each Block as mini-Blocks (hover for full detail)
  */
-function renderVerticalTimeTreeCanvas(snap: BoardSnapshot): string {
+function renderVerticalTimeTreeCanvas(snap: BoardSnapshot, currentTopic: string): string {
   sideToolLookup.clear();
   const mandatesFiltered = snap.mandates.filter(
-    (m) => state.selectedTopic === 'ALL' || shortTopicOf(m.topic_label, m.cwd) === state.selectedTopic,
+    (m) => !currentTopic || shortTopicOf(m.topic_label, m.cwd) === currentTopic,
   );
   if (mandatesFiltered.length === 0) {
-    return `<div class="graph-viewport" style="display:flex;align-items:center;justify-content:center;color:var(--text-secondary)">当前筛选研究线下暂无进程记录</div>`;
+    return `<div class="graph-viewport" style="display:flex;align-items:center;justify-content:center;color:var(--text-secondary)">该课题下暂无进程记录</div>`;
   }
 
-  const workingMandates = mandatesFiltered.filter((m) => m.nodes.some((n) => n.status === 'working'));
-  const finishedMandates = mandatesFiltered.filter((m) => !m.nodes.some((n) => n.status === 'working'));
   const orderedMandates = state.chronologicalTasks
-    ? [...workingMandates, ...[...finishedMandates].reverse()]
-    : [...workingMandates, ...finishedMandates];
+    ? [...mandatesFiltered].reverse()
+    : [...mandatesFiltered];
 
   const railW = 58;
   const blockW = 226;
@@ -1895,8 +1963,19 @@ function positionHoverCard(cardEl: HTMLElement, clientX: number, clientY: number
   cardEl.style.top = `${top}px`;
 }
 
-function renderHomepageLegend(snap: BoardSnapshot): string {
-  const activeSkills = (snap.aitp?.skills || []).filter((s) => s.call_count > 0 || s.active_now);
+function renderHomepageLegend(snap: BoardSnapshot, currentTopic: string): string {
+  const topicNodes = snap.mandates
+    .filter((m) => !currentTopic || shortTopicOf(m.topic_label, m.cwd) === currentTopic)
+    .flatMap((m) => m.nodes);
+  const laneCounts = new Map<string, number>();
+  const skillCounts = new Map<string, number>();
+  for (const n of topicNodes) {
+    laneCounts.set(n.lane, (laneCounts.get(n.lane) || 0) + 1);
+    for (const sk of n.aitp_skills || []) {
+      skillCounts.set(sk, (skillCounts.get(sk) || 0) + 1);
+    }
+  }
+  const activeSkills = (snap.aitp?.skills || []).filter((s) => (skillCounts.get(s.name) || 0) > 0);
   const idleSkillsCount = Math.max(0, (snap.aitp?.skills || []).length - activeSkills.length);
 
   return `
@@ -1904,6 +1983,7 @@ function renderHomepageLegend(snap: BoardSnapshot): string {
       <div class="legend-group">
         ${snap.roster
           .map((r) => {
+            const cnt = laneCounts.get(r.lane) || 0;
             const dotCls =
               r.lane === 'router' || r.lane === 'gemini_worker'
                 ? 'dot-gemini'
@@ -1920,8 +2000,8 @@ function renderHomepageLegend(snap: BoardSnapshot): string {
                     : r.lane === 'fast_path'
                       ? '0-LLM门控'
                       : 'Codex盲审';
-            const tip = `${r.title} [${r.default_model || r.engine} · 思考:${r.default_effort || 'high'}]\n权限: ${r.authority}\n职责: ${r.charter}\n累计: ${r.total_runs} 次 (通过 ${r.pass_count})${r.live_activity ? `\n最近: ${r.live_activity}` : ''}`;
-            return `<span class="mini-pill ${r.total_runs > 0 ? 'has-calls' : ''} ${state.laneFilter === r.lane ? 'selected' : ''}" data-lane="${escapeHtml(r.lane)}" data-hover-tip="${escapeHtml(tip)}"><span class="dot ${dotCls}"></span>${escapeHtml(shortRole)} ${r.total_runs}</span>`;
+            const tip = `${r.title} [${r.default_model || r.engine} · 思考:${r.default_effort || 'high'}]\n权限: ${r.authority}\n职责: ${r.charter}\n本课题调用: ${cnt} 次 (全库累计 ${r.total_runs} 次)`;
+            return `<span class="mini-pill ${cnt > 0 ? 'has-calls' : ''} ${state.laneFilter === r.lane ? 'selected' : ''}" data-lane="${escapeHtml(r.lane)}" data-hover-tip="${escapeHtml(tip)}"><span class="dot ${dotCls}"></span>${escapeHtml(shortRole)} ${cnt}</span>`;
           })
           .join('')}
       </div>
@@ -1929,8 +2009,9 @@ function renderHomepageLegend(snap: BoardSnapshot): string {
       <div class="legend-group">
         ${activeSkills
           .map((sk) => {
-            const tip = `AITP Skill: ${sk.name} (${sk.label})\n用途: ${sk.purpose}\n累计调用: ${sk.call_count} 次 · 最近节点: ${sk.last_step_id || '—'}`;
-            return `<span class="mini-pill has-calls ${state.skillFilter === sk.name ? 'selected' : ''}" data-skill="${escapeHtml(sk.name)}" data-hover-tip="${escapeHtml(tip)}">🧭${escapeHtml(shortSkillName(sk.name))}×${sk.call_count}</span>`;
+            const scnt = skillCounts.get(sk.name) || 0;
+            const tip = `AITP Skill: ${sk.name} (${sk.label})\n用途: ${sk.purpose}\n本课题调用: ${scnt} 次`;
+            return `<span class="mini-pill has-calls ${state.skillFilter === sk.name ? 'selected' : ''}" data-skill="${escapeHtml(sk.name)}" data-hover-tip="${escapeHtml(tip)}">🧭${escapeHtml(shortSkillName(sk.name))}×${scnt}</span>`;
           })
           .join('')}
         ${
@@ -1964,6 +2045,8 @@ function render() {
     return;
   }
 
+  const currentTopic = resolveCurrentTopic(snap);
+  const availTopics = getAvailableTopics(snap);
   const drawerNode = state.drawerNodeKey ? nodeLookup.get(state.drawerNodeKey) || null : null;
 
   rootEl.innerHTML = `
@@ -1973,7 +2056,7 @@ function render() {
           <span class="brand-dot ${snap.active_count > 0 ? 'working' : ''}"></span>
           <span class="brand-title">反重力 Superagent</span>
           <span class="status-chip">
-            ${snap.active_count > 0 ? `实时运行中 (${snap.active_count})` : `${snap.mandates.length} 任务 · ${snap.total_nodes} 节点`}
+            ${snap.active_count > 0 ? `实时运行中 (${snap.active_count})` : `${availTopics.length} 独立课题 · ${snap.total_nodes} 节点`}
           </span>
           ${
             snap.codex_source
@@ -1982,21 +2065,11 @@ function render() {
           }
         </div>
         <div class="controls">
-          <select id="root-select" title="按研究线筛选">
-            <option value="ALL" ${state.selectedTopic === 'ALL' ? 'selected' : ''}>全部研究线 (${(snap.topics || []).length || snap.roots.length})</option>
-            ${(snap.topics && snap.topics.length > 0
-              ? snap.topics.map((t) => ({
-                  val: t.topic,
-                  text: `${t.active_count > 0 ? '🟢 ' : ''}${t.topic} (${t.mandate_count}任务${t.active_count > 0 ? ` · 运行中` : ''})`,
-                }))
-              : snap.roots.map((r) => {
-                  const st = shortTopicOf(r.label);
-                  return { val: st, text: st };
-                })
-            )
+          <select id="root-select" title="切换当前课题的独立进程树">
+            ${availTopics
               .map(
-                (opt) =>
-                  `<option value="${escapeHtml(opt.val)}" ${state.selectedTopic === opt.val ? 'selected' : ''}>${escapeHtml(opt.text)}</option>`,
+                (t) =>
+                  `<option value="${escapeHtml(t.topic)}" ${currentTopic === t.topic ? 'selected' : ''}>${t.active_count > 0 ? '🟢 ' : '📂 '}${escapeHtml(t.topic)} (${t.mandate_count}任务 · ${t.node_count}节点)</option>`,
               )
               .join('')}
           </select>
@@ -2022,11 +2095,11 @@ function render() {
         }
       </nav>
 
-      ${renderActiveLiveStrip(snap)}
+      ${renderActiveLiveStrip(snap, currentTopic)}
 
       ${
         state.activeTab === 'tree'
-          ? `${renderHomepageLegend(snap)}${renderVerticalTimeTreeCanvas(snap)}`
+          ? `${renderTopicTreeBar(snap, currentTopic)}${renderHomepageLegend(snap, currentTopic)}${renderVerticalTimeTreeCanvas(snap, currentTopic)}`
           : state.activeTab === 'papers'
             ? renderPapersTab(snap)
             : state.activeTab === 'division'
@@ -2065,8 +2138,21 @@ function render() {
   document.getElementById('root-select')?.addEventListener('change', (ev) => {
     const val = (ev.target as HTMLSelectElement).value;
     state.selectedTopic = val;
+    state.userPinnedTopic = true;
     state.drawerNodeKey = null;
     render();
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-select-topic]').forEach((el) => {
+    el.addEventListener('click', () => {
+      const tp = el.dataset.selectTopic || '';
+      if (tp) {
+        state.selectedTopic = tp;
+        state.userPinnedTopic = true;
+        state.drawerNodeKey = null;
+        render();
+      }
+    });
   });
 
   document.getElementById('refresh-btn')?.addEventListener('click', () => {
@@ -2075,10 +2161,11 @@ function render() {
 
   document.querySelectorAll<HTMLElement>('[data-focus-topic]').forEach((el) => {
     el.addEventListener('click', () => {
-      const tp = el.dataset.focusTopic || 'ALL';
+      const tp = el.dataset.focusTopic || '';
       state.activeTab = 'tree';
-      if (state.selectedTopic !== 'ALL' && state.selectedTopic !== tp) {
+      if (tp) {
         state.selectedTopic = tp;
+        state.userPinnedTopic = true;
       }
       render();
       const vp = document.getElementById('graph-viewport');

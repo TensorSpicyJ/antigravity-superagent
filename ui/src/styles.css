@@ -206,6 +206,54 @@ button.active-toggle {
 }
 
 /* Slim Filter Legend on Homepage */
+.topic-tree-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 8px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-primary);
+  border-radius: 8px;
+}
+
+.topic-tree-pills {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+
+.topic-tree-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: 7px;
+  font-size: 11.3px;
+  font-weight: 600;
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-primary);
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.topic-tree-btn:hover {
+  border-color: var(--accent);
+  color: var(--text-primary);
+}
+
+.topic-tree-btn.active {
+  background: var(--accent-dim);
+  border-color: var(--accent);
+  color: var(--text-primary);
+}
+
+.topic-tree-btn.has-running {
+  border-color: rgba(56, 189, 248, 0.5);
+}
+
 .legend-strip {
   display: flex;
   flex-wrap: wrap;
