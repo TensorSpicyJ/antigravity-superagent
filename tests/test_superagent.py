@@ -428,6 +428,93 @@ class TestAntigravitySuperagent(unittest.TestCase):
             self.assertIn("available_models", csrc)
             self.assertGreaterEqual(len(snap["gemini_default"]["fleet"]), 3)
 
+    def test_long_term_paper_lifecycle_hub_dirty_cascade_and_locks(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            manifest_file = str(td_path / "papers_manifest.json")
+            ms_file = td_path / "Manuscript_v1.docx"
+            fig_v1 = td_path / "fig2_v1.pdf"
+            fig_v2 = td_path / "fig2_v2.pdf"
+            ms_file.write_text("draft v1", encoding="utf-8")
+            fig_v1.write_text("fig v1", encoding="utf-8")
+            fig_v2.write_text("fig v2", encoding="utf-8")
+
+            # 1) Create paper + slot + synced text binding + decision lock
+            engine.paper_manage(
+                action="upsert_paper",
+                paper_id="demo-paper",
+                title="Demo Superconducting Paper",
+                stage="Revision",
+                cwd=td,
+                authoritative_manuscript={
+                    "label": "Main Word Draft",
+                    "version_tag": "v1",
+                    "path": str(ms_file),
+                },
+                manifest_path=manifest_file,
+            )
+            engine.paper_manage(
+                action="update_slot",
+                paper_id="demo-paper",
+                slot_id="FIG-2",
+                slot_title="Phase Diagram",
+                slot_kind="figure",
+                active_version="v1.0",
+                active_path=str(fig_v1),
+                samples_included=["#238", "#310"],
+                manifest_path=manifest_file,
+            )
+            engine.paper_manage(
+                action="upsert_text_binding",
+                paper_id="demo-paper",
+                binding_id="TB-FIG2",
+                section="Results 2.2 & Fig.2 Caption",
+                depends_on_slots=["FIG-2"],
+                key_numbers_or_claims="Samples #238, #310",
+                manifest_path=manifest_file,
+            )
+            engine.paper_manage(
+                action="add_decision_lock",
+                paper_id="demo-paper",
+                lock_id="LOCK-01",
+                lock_category="剔除样品锁",
+                lock_rule="Exclude #299 due to missing thickness anchor",
+                manifest_path=manifest_file,
+            )
+
+            initial_hub = engine.get_papers_hub_snapshot(paper_id="demo-paper", manifest_path=manifest_file)
+            p0 = initial_hub["papers"][0]
+            self.assertEqual(p0["stats"]["stale_bindings_count"], 0)
+            self.assertEqual(p0["stats"]["locked_decisions_count"], 1)
+
+            # 2) Promote FIG-2 to v2.0 -> must archive v1.0 into superseded_versions AND auto-cascade TB-FIG2 to needs_sync!
+            upd = engine.paper_manage(
+                action="update_slot",
+                paper_id="demo-paper",
+                slot_id="FIG-2",
+                active_version="v2.0",
+                active_path=str(fig_v2),
+                samples_included=["#238", "#310", "#317"],
+                supersede_reason="Replaced #59 with #317",
+                manifest_path=manifest_file,
+            )
+            self.assertEqual(upd["cascaded_stale_bindings"], ["TB-FIG2"])
+            p1 = upd["paper"]
+            self.assertEqual(len(p1["slots"][0]["superseded_versions"]), 1)
+            self.assertEqual(p1["slots"][0]["superseded_versions"][0]["version"], "v1.0")
+            self.assertEqual(p1["stats"]["stale_bindings_count"], 1)
+            self.assertEqual(p1["text_bindings"][0]["effective_status"], "needs_sync")
+            self.assertIn("LOCK-01", p1["worker_guardrail_brief"])
+
+            # 3) Mark prose synced -> clears yellow alert
+            synced = engine.paper_manage(
+                action="mark_text_synced",
+                paper_id="demo-paper",
+                binding_id="TB-FIG2",
+                manifest_path=manifest_file,
+            )
+            self.assertEqual(synced["paper"]["stats"]["stale_bindings_count"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

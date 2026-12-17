@@ -94,6 +94,10 @@ DEFAULT_REGISTRY_PATH = os.environ.get(
     "SUPERAGENT_REGISTRY_PATH",
     str(Path(DEFAULT_SPILL_ROOT) / "roots_registry.json"),
 )
+DEFAULT_PAPERS_MANIFEST_PATH = os.environ.get(
+    "SUPERAGENT_PAPERS_PATH",
+    str(Path(DEFAULT_SPILL_ROOT) / "papers_manifest.json"),
+)
 
 
 _CACHED_CODEX_CLI_VERSION: Optional[str] = None
@@ -3829,8 +3833,624 @@ def get_board_snapshot(
         "collab_summary": collab_summary,
         "roster": roster,
         "aitp": aitp_telemetry,
+        "papers_hub": get_papers_hub_snapshot(),
         "mandates": mandates,
         "timeline": timeline,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Long-Term Paper & Thesis Lifecycle Hub (Canonical Slots + Dirty Cascade + Locks)
+# ---------------------------------------------------------------------------
+
+
+def _normalize_cross_os_path(raw_path: str) -> str:
+    s = str(raw_path or "").strip()
+    if not s:
+        return ""
+    m_win = re.match(r"^([A-Za-z]):[\\/](.*)$", s)
+    if m_win and os.name != "nt":
+        drive = m_win.group(1).lower()
+        rest = m_win.group(2).replace("\\", "/")
+        mnt_candidate = Path(f"/mnt/{drive}/{rest}")
+        if mnt_candidate.parent.exists() or Path(f"/mnt/{drive}").exists():
+            return str(mnt_candidate)
+    return s
+
+
+def _probe_disk_path(raw_path: str) -> Dict[str, Any]:
+    norm = _normalize_cross_os_path(raw_path)
+    if not norm:
+        return {
+            "path": "",
+            "exists": False,
+            "is_dir": False,
+            "mtime_epoch": 0.0,
+            "mtime_iso": "",
+            "size_kb": 0.0,
+        }
+    p = Path(norm)
+    try:
+        if not p.exists():
+            return {
+                "path": norm,
+                "exists": False,
+                "is_dir": False,
+                "mtime_epoch": 0.0,
+                "mtime_iso": "",
+                "size_kb": 0.0,
+            }
+        st = p.stat()
+        mtime_ep = float(st.st_mtime)
+        if p.is_dir():
+            # For figure folders, inspect top-level artifacts so newest PDF/PNG/OPJ mtime reflects actual edits
+            child_mtimes = [mtime_ep]
+            try:
+                for ch in p.iterdir():
+                    if ch.is_file() and not ch.name.startswith("."):
+                        child_mtimes.append(float(ch.stat().st_mtime))
+            except OSError:
+                pass
+            mtime_ep = max(child_mtimes)
+        mtime_str = datetime.fromtimestamp(mtime_ep, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+        return {
+            "path": str(p),
+            "exists": True,
+            "is_dir": p.is_dir(),
+            "mtime_epoch": round(mtime_ep, 2),
+            "mtime_iso": mtime_str,
+            "size_kb": round(st.st_size / 1024.0, 1) if p.is_file() else 0.0,
+        }
+    except OSError:
+        return {
+            "path": norm,
+            "exists": False,
+            "is_dir": False,
+            "mtime_epoch": 0.0,
+            "mtime_iso": "",
+            "size_kb": 0.0,
+        }
+
+
+def _resolve_papers_manifest_file(manifest_path: Optional[str] = None) -> Path:
+    raw = manifest_path or os.environ.get("SUPERAGENT_PAPERS_PATH") or DEFAULT_PAPERS_MANIFEST_PATH
+    return Path(raw).resolve()
+
+
+def _load_raw_papers_manifest(manifest_path: Optional[str] = None) -> Dict[str, Any]:
+    mf = _resolve_papers_manifest_file(manifest_path)
+    if not mf.exists():
+        return {"version": "1.0", "updated_at": "", "papers": []}
+    try:
+        data = json.loads(mf.read_text(encoding="utf-8", errors="replace"))
+        if isinstance(data, dict) and isinstance(data.get("papers"), list):
+            return data
+    except Exception:
+        pass
+    return {"version": "1.0", "updated_at": "", "papers": []}
+
+
+def _save_raw_papers_manifest(data: Dict[str, Any], manifest_path: Optional[str] = None) -> Path:
+    mf = _resolve_papers_manifest_file(manifest_path)
+    mf.parent.mkdir(parents=True, exist_ok=True)
+    data["version"] = "1.0"
+    data["updated_at"] = utc_now()
+    tmp = mf.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    tmp.replace(mf)
+    return mf
+
+
+def _build_worker_paper_brief(paper_view: Dict[str, Any]) -> str:
+    lines = [
+        f"# Paper Lifecycle Guardrails: {paper_view.get('title')} [{paper_view.get('paper_id')}]",
+        f"- Stage: {paper_view.get('stage') or 'Active Revision'}",
+    ]
+    ms = paper_view.get("authoritative_manuscript") or {}
+    if ms.get("path"):
+        lines.append(f"- Authoritative Manuscript: `{ms.get('path')}` ({ms.get('version_tag') or 'current'})")
+    if paper_view.get("backbone_note"):
+        lines.append(f"- AITP Backbone Note: `{paper_view.get('backbone_note')}`")
+    lines.append("")
+    lines.append("## Canonical Active Slots (NEVER edit or fork superseded folders!)")
+    for sl in paper_view.get("slots") or []:
+        smp = f" | samples: {', '.join(sl.get('samples_included') or [])}" if sl.get("samples_included") else ""
+        lines.append(
+            f"- **{sl.get('slot_id')}** ({sl.get('title')}): ACTIVE `{sl.get('active_version')}` -> `{sl.get('active_path')}`{smp}"
+        )
+    locks = paper_view.get("locked_decisions") or []
+    if locks:
+        lines.append("")
+        lines.append("## Locked Decisions & Sample/Data-Split Redlines")
+        for lk in locks:
+            lines.append(f"- **[{lk.get('id')}] ({lk.get('category')})**: {lk.get('rule')}")
+    stale = [tb for tb in (paper_view.get("text_bindings") or []) if tb.get("effective_status") == "needs_sync"]
+    if stale:
+        lines.append("")
+        lines.append("## Pending Manuscript Text / Caption Sync Items")
+        for tb in stale:
+            lines.append(f"- ⚠ **{tb.get('section')}**: {tb.get('effective_reason')}")
+    return "\n".join(lines)
+
+
+def get_papers_hub_snapshot(
+    *,
+    paper_id: Optional[str] = None,
+    include_brief: bool = False,
+    manifest_path: Optional[str] = None,
+) -> Dict[str, Any]:
+    raw = _load_raw_papers_manifest(manifest_path)
+    mf = _resolve_papers_manifest_file(manifest_path)
+    papers_out: List[Dict[str, Any]] = []
+    total_stale = 0
+    total_slots_all = 0
+    total_superseded_all = 0
+
+    for p in raw.get("papers") or []:
+        if not isinstance(p, dict):
+            continue
+        pid = str(p.get("paper_id") or "").strip()
+        if not pid:
+            continue
+        if paper_id and pid != paper_id:
+            continue
+
+        ms_raw = p.get("authoritative_manuscript") if isinstance(p.get("authoritative_manuscript"), dict) else {}
+        ms_probe = _probe_disk_path(str(ms_raw.get("path") or ""))
+        ms_epoch = float(ms_probe.get("mtime_epoch") or 0.0)
+        ms_view = {
+            "label": str(ms_raw.get("label") or "主稿文件"),
+            "version_tag": str(ms_raw.get("version_tag") or "current"),
+            "notes": str(ms_raw.get("notes") or ""),
+            **ms_probe,
+        }
+        bb_probe = _probe_disk_path(str(p.get("backbone_note") or ""))
+
+        slots_out: List[Dict[str, Any]] = []
+        slot_by_id: Dict[str, Dict[str, Any]] = {}
+        newer_slots: List[str] = []
+        superseded_cnt = 0
+
+        for sl in p.get("slots") or []:
+            if not isinstance(sl, dict):
+                continue
+            sid = str(sl.get("slot_id") or "").strip()
+            if not sid:
+                continue
+            act_probe = _probe_disk_path(str(sl.get("active_path") or ""))
+            proj_probe = _probe_disk_path(str(sl.get("source_project") or ""))
+            sl_epoch = max(float(act_probe.get("mtime_epoch") or 0.0), float(proj_probe.get("mtime_epoch") or 0.0))
+            is_newer_than_ms = bool(ms_epoch > 0 and sl_epoch > (ms_epoch + 3600))
+            if is_newer_than_ms and sl.get("kind") != "chapter":
+                newer_slots.append(sid)
+            sup_list = list(sl.get("superseded_versions") or [])
+            superseded_cnt += len(sup_list)
+            sl_view = {
+                "slot_id": sid,
+                "title": str(sl.get("title") or sid),
+                "kind": str(sl.get("kind") or "figure"),
+                "status": str(sl.get("status") or "active"),
+                "active_version": str(sl.get("active_version") or "v1"),
+                "active_path": act_probe["path"] or str(sl.get("active_path") or ""),
+                "active_exists": act_probe["exists"],
+                "active_mtime_iso": act_probe["mtime_iso"],
+                "active_mtime_epoch": sl_epoch,
+                "source_project": proj_probe["path"] or str(sl.get("source_project") or ""),
+                "source_exists": proj_probe["exists"],
+                "samples_included": list(sl.get("samples_included") or []),
+                "notes": str(sl.get("notes") or ""),
+                "newer_than_manuscript": is_newer_than_ms,
+                "linked_mandates": list(sl.get("linked_mandates") or []),
+                "superseded_versions": sup_list,
+            }
+            slots_out.append(sl_view)
+            slot_by_id[sid] = sl_view
+
+        bindings_out: List[Dict[str, Any]] = []
+        stale_cnt = 0
+        synced_cnt = 0
+        for tb in p.get("text_bindings") or []:
+            if not isinstance(tb, dict):
+                continue
+            bid = str(tb.get("binding_id") or tb.get("section") or "TB").strip()
+            raw_st = str(tb.get("sync_status") or "synced").strip().lower()
+            deps = [str(d) for d in (tb.get("depends_on_slots") or []) if d]
+            last_sync_iso = str(tb.get("last_synced_at") or "")
+            last_sync_ep = _parse_iso_epoch(last_sync_iso) or 0.0
+            eff_st = raw_st
+            eff_reason = str(tb.get("stale_reason") or "").strip()
+
+            # Disk-level automatic stale detection when a bound figure changed on disk after last sync / manuscript mtime
+            if eff_st == "synced":
+                for dep_id in deps:
+                    dep_sl = slot_by_id.get(dep_id)
+                    if not dep_sl:
+                        continue
+                    dep_ep = float(dep_sl.get("active_mtime_epoch") or 0.0)
+                    if last_sync_ep > 0 and dep_ep > (last_sync_ep + 60):
+                        eff_st = "needs_sync"
+                        eff_reason = (
+                            f"检测到现役图 [{dep_id}] 磁盘更新时间 ({dep_sl.get('active_mtime_iso')}) 晚于上次正文同步记录"
+                        )
+                        break
+                    if last_sync_ep == 0.0 and dep_sl.get("newer_than_manuscript"):
+                        eff_st = "needs_sync"
+                        eff_reason = (
+                            f"现役图 [{dep_id}] ({dep_sl.get('active_mtime_iso')}) 晚于当前主稿 ({ms_view.get('mtime_iso')})，待核对合稿"
+                        )
+                        break
+
+            if eff_st == "needs_sync":
+                stale_cnt += 1
+            else:
+                synced_cnt += 1
+
+            bindings_out.append(
+                {
+                    "binding_id": bid,
+                    "section": str(tb.get("section") or bid),
+                    "depends_on_slots": deps,
+                    "key_numbers_or_claims": str(tb.get("key_numbers_or_claims") or ""),
+                    "sync_status": raw_st,
+                    "effective_status": eff_st,
+                    "effective_reason": eff_reason,
+                    "last_synced_at": last_sync_iso,
+                    "last_synced_version": str(tb.get("last_synced_version") or ""),
+                }
+            )
+
+        locks_out = [
+            {
+                "id": str(lk.get("id") or f"LOCK-{idx}"),
+                "category": str(lk.get("category") or "修稿红线"),
+                "rule": str(lk.get("rule") or ""),
+                "rationale": str(lk.get("rationale") or ""),
+                "date": str(lk.get("date") or ""),
+            }
+            for idx, lk in enumerate(p.get("locked_decisions") or [], 1)
+            if isinstance(lk, dict)
+        ]
+
+        rev_log = list(p.get("revision_log") or [])[-25:]
+        rev_log.reverse()
+
+        total_stale += stale_cnt
+        total_slots_all += len(slots_out)
+        total_superseded_all += superseded_cnt
+
+        p_view: Dict[str, Any] = {
+            "paper_id": pid,
+            "title": str(p.get("title") or pid),
+            "stage": str(p.get("stage") or "持续修订中"),
+            "venue_or_type": str(p.get("venue_or_type") or ""),
+            "cwd": _normalize_cross_os_path(str(p.get("cwd") or "")),
+            "backbone_note": bb_probe["path"] or str(p.get("backbone_note") or ""),
+            "backbone_exists": bb_probe["exists"],
+            "authoritative_manuscript": ms_view,
+            "slots": slots_out,
+            "text_bindings": bindings_out,
+            "locked_decisions": locks_out,
+            "revision_log": rev_log,
+            "stats": {
+                "total_slots": len(slots_out),
+                "active_on_disk": sum(1 for s in slots_out if s["active_exists"]),
+                "superseded_count": superseded_cnt,
+                "stale_bindings_count": stale_cnt,
+                "synced_bindings_count": synced_cnt,
+                "locked_decisions_count": len(locks_out),
+                "newer_figures_than_manuscript": newer_slots,
+            },
+        }
+        if include_brief:
+            p_view["worker_guardrail_brief"] = _build_worker_paper_brief(p_view)
+        papers_out.append(p_view)
+
+    return {
+        "manifest_path": str(mf),
+        "paper_count": len(papers_out),
+        "total_slots": total_slots_all,
+        "total_superseded_versions": total_superseded_all,
+        "total_stale_bindings": total_stale,
+        "papers": papers_out,
+    }
+
+
+def paper_manage(
+    *,
+    action: str,
+    paper_id: str,
+    title: Optional[str] = None,
+    stage: Optional[str] = None,
+    venue_or_type: Optional[str] = None,
+    cwd: Optional[str] = None,
+    backbone_note: Optional[str] = None,
+    authoritative_manuscript: Optional[Dict[str, Any]] = None,
+    slot_id: Optional[str] = None,
+    slot_title: Optional[str] = None,
+    slot_kind: Optional[str] = None,
+    active_version: Optional[str] = None,
+    active_path: Optional[str] = None,
+    source_project: Optional[str] = None,
+    samples_included: Optional[List[str]] = None,
+    supersede_reason: Optional[str] = None,
+    linked_mandate: Optional[str] = None,
+    binding_id: Optional[str] = None,
+    section: Optional[str] = None,
+    depends_on_slots: Optional[List[str]] = None,
+    key_numbers_or_claims: Optional[str] = None,
+    stale_reason: Optional[str] = None,
+    lock_id: Optional[str] = None,
+    lock_category: Optional[str] = None,
+    lock_rule: Optional[str] = None,
+    lock_rationale: Optional[str] = None,
+    notes: Optional[str] = None,
+    actor: str = "Superagent Router",
+    manifest_path: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Atomic long-term paper & thesis lifecycle mutation with automatic figure->text dirty cascade."""
+    act = str(action or "").strip().lower()
+    pid = str(paper_id or "").strip()
+    if not pid:
+        raise ValueError("paper_id is required.")
+
+    data = _load_raw_papers_manifest(manifest_path)
+    papers: List[Dict[str, Any]] = data.setdefault("papers", [])
+    paper = next((p for p in papers if isinstance(p, dict) and p.get("paper_id") == pid), None)
+
+    if paper is None:
+        if act not in ("upsert_paper", "update_slot"):
+            raise ValueError(f"Paper '{pid}' not found in papers_manifest.json.")
+        paper = {
+            "paper_id": pid,
+            "title": title or pid,
+            "stage": stage or "持续修订中",
+            "venue_or_type": venue_or_type or "",
+            "cwd": cwd or "",
+            "backbone_note": backbone_note or "",
+            "authoritative_manuscript": authoritative_manuscript or {},
+            "slots": [],
+            "text_bindings": [],
+            "locked_decisions": [],
+            "revision_log": [],
+        }
+        papers.append(paper)
+
+    now_iso = utc_now()
+    today_short = now_iso[:10]
+    rev_log: List[Dict[str, Any]] = paper.setdefault("revision_log", [])
+    cascaded_bindings: List[str] = []
+
+    if act == "upsert_paper":
+        if title is not None:
+            paper["title"] = title
+        if stage is not None:
+            paper["stage"] = stage
+        if venue_or_type is not None:
+            paper["venue_or_type"] = venue_or_type
+        if cwd is not None:
+            paper["cwd"] = cwd
+        if backbone_note is not None:
+            paper["backbone_note"] = backbone_note
+        if authoritative_manuscript is not None:
+            paper["authoritative_manuscript"] = authoritative_manuscript
+        rev_log.append(
+            {
+                "ts": now_iso,
+                "actor": actor,
+                "slot_id": "MANUSCRIPT",
+                "action": "upsert_paper",
+                "summary": notes or f"更新论文基础配置与权威主稿指针 ({paper.get('title')})",
+            }
+        )
+
+    elif act == "update_slot":
+        if not slot_id:
+            raise ValueError("slot_id is required for action='update_slot'.")
+        slots: List[Dict[str, Any]] = paper.setdefault("slots", [])
+        sl = next((s for s in slots if isinstance(s, dict) and s.get("slot_id") == slot_id), None)
+        version_changed = False
+        if sl is None:
+            sl = {
+                "slot_id": slot_id,
+                "title": slot_title or slot_id,
+                "kind": slot_kind or "figure",
+                "status": "active",
+                "active_version": active_version or "v1",
+                "active_path": active_path or "",
+                "source_project": source_project or "",
+                "samples_included": samples_included or [],
+                "notes": notes or "",
+                "linked_mandates": [linked_mandate] if linked_mandate else [],
+                "superseded_versions": [],
+            }
+            slots.append(sl)
+            version_changed = True
+        else:
+            old_ver = str(sl.get("active_version") or "")
+            old_path = str(sl.get("active_path") or "")
+            new_ver = active_version or old_ver
+            new_path = active_path if active_path is not None else old_path
+            if (active_version and active_version != old_ver) or (
+                active_path is not None and active_path != old_path and old_path
+            ):
+                version_changed = True
+                sup = sl.setdefault("superseded_versions", [])
+                sup.insert(
+                    0,
+                    {
+                        "version": old_ver or "prev",
+                        "path": old_path,
+                        "date": today_short,
+                        "reason": supersede_reason or f"升版至 {new_ver}",
+                    },
+                )
+            sl["active_version"] = new_ver
+            sl["active_path"] = new_path
+            if slot_title is not None:
+                sl["title"] = slot_title
+            if slot_kind is not None:
+                sl["kind"] = slot_kind
+            if source_project is not None:
+                sl["source_project"] = source_project
+            if samples_included is not None:
+                sl["samples_included"] = samples_included
+            if notes is not None:
+                sl["notes"] = notes
+            if linked_mandate:
+                lms = sl.setdefault("linked_mandates", [])
+                if linked_mandate not in lms:
+                    lms.append(linked_mandate)
+
+        # Automatic Dirty Cascade: any bound text/caption depending on this slot turns 'needs_sync'
+        if version_changed:
+            for tb in paper.get("text_bindings") or []:
+                if not isinstance(tb, dict):
+                    continue
+                if slot_id in (tb.get("depends_on_slots") or []):
+                    tb["sync_status"] = "needs_sync"
+                    tb["stale_reason"] = (
+                        stale_reason
+                        or f"席位 [{slot_id}] 已更新至 {sl['active_version']}，请核对同步图注、正文数字与样品口径"
+                    )
+                    cascaded_bindings.append(str(tb.get("binding_id") or tb.get("section")))
+
+        rev_log.append(
+            {
+                "ts": now_iso,
+                "actor": actor,
+                "slot_id": slot_id,
+                "action": "update_slot",
+                "summary": (
+                    f"[{slot_id}] 现役版设为 {sl['active_version']}"
+                    + (f"（自动标黄 {len(cascaded_bindings)} 处关联正文待同步）" if cascaded_bindings else "")
+                    + (f"：{notes}" if notes else "")
+                ),
+            }
+        )
+
+    elif act == "upsert_text_binding":
+        bid = str(binding_id or section or "").strip()
+        if not bid:
+            raise ValueError("binding_id or section is required for action='upsert_text_binding'.")
+        tbs: List[Dict[str, Any]] = paper.setdefault("text_bindings", [])
+        tb = next((t for t in tbs if isinstance(t, dict) and t.get("binding_id") == bid), None)
+        if tb is None:
+            tb = {
+                "binding_id": bid,
+                "section": section or bid,
+                "depends_on_slots": depends_on_slots or ([slot_id] if slot_id else []),
+                "key_numbers_or_claims": key_numbers_or_claims or "",
+                "sync_status": "needs_sync" if stale_reason else "synced",
+                "stale_reason": stale_reason or "",
+                "last_synced_at": "" if stale_reason else now_iso,
+                "last_synced_version": active_version or "",
+            }
+            tbs.append(tb)
+        else:
+            if section is not None:
+                tb["section"] = section
+            if depends_on_slots is not None:
+                tb["depends_on_slots"] = depends_on_slots
+            if key_numbers_or_claims is not None:
+                tb["key_numbers_or_claims"] = key_numbers_or_claims
+            if stale_reason is not None:
+                tb["stale_reason"] = stale_reason
+                if stale_reason:
+                    tb["sync_status"] = "needs_sync"
+
+    elif act == "mark_text_synced":
+        target_bid = str(binding_id or "ALL").strip()
+        matched = 0
+        for tb in paper.get("text_bindings") or []:
+            if not isinstance(tb, dict):
+                continue
+            if target_bid == "ALL" or tb.get("binding_id") == target_bid or tb.get("section") == target_bid:
+                tb["sync_status"] = "synced"
+                tb["stale_reason"] = ""
+                tb["last_synced_at"] = now_iso
+                if active_version:
+                    tb["last_synced_version"] = active_version
+                matched += 1
+        rev_log.append(
+            {
+                "ts": now_iso,
+                "actor": actor,
+                "slot_id": target_bid,
+                "action": "mark_text_synced",
+                "summary": notes or f"已完成图文一致性核对并消除待同步黄灯 ({target_bid}, 共 {matched} 项)",
+            }
+        )
+
+    elif act == "flag_text_stale":
+        target_bid = str(binding_id or "").strip()
+        if not target_bid:
+            raise ValueError("binding_id is required for action='flag_text_stale'.")
+        for tb in paper.get("text_bindings") or []:
+            if isinstance(tb, dict) and (tb.get("binding_id") == target_bid or tb.get("section") == target_bid):
+                tb["sync_status"] = "needs_sync"
+                tb["stale_reason"] = stale_reason or notes or "需与最新图件/数据重新核对一致性"
+        rev_log.append(
+            {
+                "ts": now_iso,
+                "actor": actor,
+                "slot_id": target_bid,
+                "action": "flag_text_stale",
+                "summary": f"标记正文段落 [{target_bid}] 待同步：{stale_reason or notes or ''}",
+            }
+        )
+
+    elif act == "add_decision_lock":
+        if not lock_rule:
+            raise ValueError("lock_rule is required for action='add_decision_lock'.")
+        locks: List[Dict[str, Any]] = paper.setdefault("locked_decisions", [])
+        lid = lock_id or f"LOCK-{len(locks) + 1:02d}"
+        existing = next((l for l in locks if isinstance(l, dict) and l.get("id") == lid), None)
+        entry = {
+            "id": lid,
+            "category": lock_category or "修稿红线",
+            "rule": lock_rule,
+            "rationale": lock_rationale or notes or "",
+            "date": today_short,
+        }
+        if existing is not None:
+            existing.update(entry)
+        else:
+            locks.append(entry)
+        rev_log.append(
+            {
+                "ts": now_iso,
+                "actor": actor,
+                "slot_id": lid,
+                "action": "add_decision_lock",
+                "summary": f"锁定修稿红线 [{lid}] ({entry['category']})：{lock_rule[:80]}",
+            }
+        )
+
+    elif act == "log_note":
+        rev_log.append(
+            {
+                "ts": now_iso,
+                "actor": actor,
+                "slot_id": slot_id or "NOTE",
+                "action": "log_note",
+                "summary": notes or "记录阶段性修稿进展",
+            }
+        )
+    else:
+        raise ValueError(
+            f"Unsupported paper_manage action '{action}'. Expected one of: "
+            "upsert_paper, update_slot, upsert_text_binding, mark_text_synced, flag_text_stale, add_decision_lock, log_note."
+        )
+
+    saved_path = _save_raw_papers_manifest(data, manifest_path)
+    snap = get_papers_hub_snapshot(paper_id=pid, include_brief=True, manifest_path=str(saved_path))
+    return {
+        "ok": True,
+        "action": act,
+        "paper_id": pid,
+        "cascaded_stale_bindings": cascaded_bindings,
+        "manifest_path": str(saved_path),
+        "paper": snap["papers"][0] if snap["papers"] else None,
     }
 
 

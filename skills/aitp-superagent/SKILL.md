@@ -44,3 +44,10 @@ Both Antigravity (Gemini 4 family) and local Codex CLI expose **multiple special
 Every Block on the **反重力 Superagent** vertical time-tree displays **exact model name + thinking effort**:
 - Always pass explicit `model` (e.g. `"gpt-6.3-astra"` or `"gpt-6.2-sol"`) and `reasoning_effort` (`"low" | "medium" | "high" | "xhigh" | "max" | "ultra"`) to `codex_dispatch` / `codex_blind_review`.
 - Pass concrete `worker_model` (e.g. `"gemini-4-neon"`, `"gemini-4-hydrogen"`) and `reasoning_effort` to `record_agent_step`, plus `loop_mode` on Mandates.
+
+## 4. Long-Term Paper & Thesis Lifecycle Hub (`📄 论文总控`)
+
+Long-running experimental/theoretical papers and graduation theses easily suffer from folder sprawl (dozens of dated figure folders), figure-vs-manuscript desynchronization, and forgotten sample/scope exclusions. Always enforce this 3-step lifecycle discipline via `codex-superagent` MCP:
+1. **Before Revising Any Paper / Thesis / Figure (`paper_status`)**: Read the paper's **canonical ACTIVE manuscript & figure slots (`active_path` / `source_project`)**, pending `needs_sync` text sections, and **`locked_decisions` (sample exclusions, calibration limits, Paper 1 vs Paper 2 data-split redlines)**. **NEVER fork or edit a `superseded_versions` dated folder**, and inject `worker_guardrail_brief` into Worker prompts!
+2. **When Promoting a New Figure / Table / Chapter Version (`paper_manage(action="update_slot")`)**: Register the new active version & path; the engine automatically seals the previous active version into `superseded_versions` and cascades **`needs_sync` (`⚠ 待同步正文`)** onto every bound caption & manuscript section.
+3. **After Syncing Prose / Locking Decisions (`paper_manage(action="mark_text_synced" | "add_decision_lock")`)**: Clear `needs_sync` once the Word/TeX prose matches the new figure numbers, and persist new sample/scope exclusions as permanent `locked_decisions`.

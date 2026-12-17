@@ -121,6 +121,47 @@ def main(argv: List[str] | None = None) -> int:
     p_board.add_argument("--spill-root", default="ALL")
     p_board.add_argument("--mandate", default=None)
 
+    p_pstat = sub.add_parser("paper-status", help="Inspect Long-Term Paper & Thesis Lifecycle Hub")
+    p_pstat.add_argument("--paper-id", default=None)
+    p_pstat.add_argument("--manifest", default=None)
+
+    p_pmgr = sub.add_parser("paper-manage", help="Update canonical paper slot, sync state, or decision lock")
+    p_pmgr.add_argument(
+        "--action",
+        required=True,
+        choices=[
+            "upsert_paper",
+            "update_slot",
+            "upsert_text_binding",
+            "mark_text_synced",
+            "flag_text_stale",
+            "add_decision_lock",
+            "log_note",
+        ],
+    )
+    p_pmgr.add_argument("--paper-id", required=True)
+    p_pmgr.add_argument("--title", default=None)
+    p_pmgr.add_argument("--stage", default=None)
+    p_pmgr.add_argument("--slot-id", default=None)
+    p_pmgr.add_argument("--slot-title", default=None)
+    p_pmgr.add_argument("--slot-kind", default=None)
+    p_pmgr.add_argument("--active-version", default=None)
+    p_pmgr.add_argument("--active-path", default=None)
+    p_pmgr.add_argument("--source-project", default=None)
+    p_pmgr.add_argument("--samples", nargs="*", default=None)
+    p_pmgr.add_argument("--supersede-reason", default=None)
+    p_pmgr.add_argument("--mandate", default=None)
+    p_pmgr.add_argument("--binding-id", default=None)
+    p_pmgr.add_argument("--section", default=None)
+    p_pmgr.add_argument("--depends", nargs="*", default=None)
+    p_pmgr.add_argument("--claims", default=None)
+    p_pmgr.add_argument("--stale-reason", default=None)
+    p_pmgr.add_argument("--lock-id", default=None)
+    p_pmgr.add_argument("--lock-category", default=None)
+    p_pmgr.add_argument("--lock-rule", default=None)
+    p_pmgr.add_argument("--notes", default=None)
+    p_pmgr.add_argument("--manifest", default=None)
+
     args = parser.parse_args(argv)
     if args.cmd == "dispatch":
         res = engine.codex_dispatch(
@@ -204,6 +245,38 @@ def main(argv: List[str] | None = None) -> int:
         res = engine.get_board_snapshot(
             spill_root=args.spill_root,
             mandate_id=args.mandate,
+        )
+    elif args.cmd == "paper-status":
+        res = engine.get_papers_hub_snapshot(
+            paper_id=args.paper_id,
+            include_brief=True,
+            manifest_path=args.manifest,
+        )
+    elif args.cmd == "paper-manage":
+        res = engine.paper_manage(
+            action=args.action,
+            paper_id=args.paper_id,
+            title=args.title,
+            stage=args.stage,
+            slot_id=args.slot_id,
+            slot_title=args.slot_title,
+            slot_kind=args.slot_kind,
+            active_version=args.active_version,
+            active_path=args.active_path,
+            source_project=args.source_project,
+            samples_included=args.samples,
+            supersede_reason=args.supersede_reason,
+            linked_mandate=args.mandate,
+            binding_id=args.binding_id,
+            section=args.section,
+            depends_on_slots=args.depends,
+            key_numbers_or_claims=args.claims,
+            stale_reason=args.stale_reason,
+            lock_id=args.lock_id,
+            lock_category=args.lock_category,
+            lock_rule=args.lock_rule,
+            notes=args.notes,
+            manifest_path=args.manifest,
         )
     else:
         res = engine.recall_lookup(

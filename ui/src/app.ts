@@ -259,6 +259,100 @@ interface MandateGroup {
   updated_at: string;
 }
 
+interface PaperSupersededItem {
+  version: string;
+  path: string;
+  date?: string;
+  reason?: string;
+}
+
+interface PaperSlot {
+  slot_id: string;
+  title: string;
+  kind: string;
+  status: string;
+  active_version: string;
+  active_path: string;
+  active_exists: boolean;
+  active_mtime_iso: string;
+  source_project?: string;
+  source_exists?: boolean;
+  samples_included: string[];
+  notes?: string;
+  newer_than_manuscript?: boolean;
+  linked_mandates?: string[];
+  superseded_versions: PaperSupersededItem[];
+}
+
+interface PaperTextBinding {
+  binding_id: string;
+  section: string;
+  depends_on_slots: string[];
+  key_numbers_or_claims: string;
+  sync_status: string;
+  effective_status: 'synced' | 'needs_sync' | string;
+  effective_reason: string;
+  last_synced_at?: string;
+  last_synced_version?: string;
+}
+
+interface PaperDecisionLock {
+  id: string;
+  category: string;
+  rule: string;
+  rationale?: string;
+  date?: string;
+}
+
+interface PaperRevisionLogItem {
+  ts: string;
+  actor: string;
+  slot_id: string;
+  action: string;
+  summary: string;
+}
+
+interface ManagedPaper {
+  paper_id: string;
+  title: string;
+  stage: string;
+  venue_or_type?: string;
+  cwd: string;
+  backbone_note?: string;
+  backbone_exists?: boolean;
+  authoritative_manuscript: {
+    label: string;
+    version_tag: string;
+    notes?: string;
+    path: string;
+    exists: boolean;
+    mtime_iso: string;
+    size_kb: number;
+  };
+  slots: PaperSlot[];
+  text_bindings: PaperTextBinding[];
+  locked_decisions: PaperDecisionLock[];
+  revision_log: PaperRevisionLogItem[];
+  stats: {
+    total_slots: number;
+    active_on_disk: number;
+    superseded_count: number;
+    stale_bindings_count: number;
+    synced_bindings_count: number;
+    locked_decisions_count: number;
+    newer_figures_than_manuscript: string[];
+  };
+}
+
+interface PapersHubSnapshot {
+  manifest_path: string;
+  paper_count: number;
+  total_slots: number;
+  total_superseded_versions: number;
+  total_stale_bindings: number;
+  papers: ManagedPaper[];
+}
+
 interface BoardSnapshot {
   generated_at: string;
   selected_root: string;
@@ -291,17 +385,19 @@ interface BoardSnapshot {
     skills: SkillStat[];
     backbones: BackboneInfo[];
   };
+  papers_hub?: PapersHubSnapshot;
   mandates: MandateGroup[];
   timeline?: SuperagentNode[];
 }
 
-type TabId = 'tree' | 'division' | 'aitp' | 'ledger';
+type TabId = 'tree' | 'papers' | 'division' | 'aitp' | 'ledger';
 
 const state: {
   snapshot: BoardSnapshot | null;
   lastFingerprint: string;
   activeTab: TabId;
   selectedRoot: string;
+  selectedPaperId: string | null;
   chronologicalTasks: boolean;
   showSideTools: boolean;
   laneFilter: string | null;
@@ -318,6 +414,7 @@ const state: {
   lastFingerprint: '',
   activeTab: 'tree',
   selectedRoot: 'ALL',
+  selectedPaperId: null,
   chronologicalTasks: true,
   showSideTools: true,
   laneFilter: null,
@@ -331,7 +428,7 @@ const state: {
   toastText: null,
 };
 
-const app = new App({ name: '反重力 Superagent', version: '0.9.1' }, {});
+const app = new App({ name: '反重力 Superagent', version: '1.0.0' }, {});
 const nodeLookup = new Map<string, SuperagentNode>();
 const sideToolLookup = new Map<string, { node: SuperagentNode; tool: SideToolBlock }>();
 
@@ -350,7 +447,13 @@ function computeFingerprint(snap: BoardSnapshot): string {
           .join(',')}`,
     )
     .join('||');
-  return `${snap.selected_root}#${snap.total_nodes}#${activeKey}#${mandateKey}`;
+  const papersKey = (snap.papers_hub?.papers || [])
+    .map(
+      (p) =>
+        `${p.paper_id}:${p.stats.stale_bindings_count}:${p.slots.map((s) => `${s.slot_id}@${s.active_version}`).join(',')}:${p.revision_log.length}`,
+    )
+    .join('|');
+  return `${snap.selected_root}#${snap.total_nodes}#${activeKey}#${mandateKey}#${papersKey}`;
 }
 
 function nodeKey(n: { spill_root: string; id: string }): string {
@@ -510,6 +613,27 @@ async function sendFollowupPrompt(promptText: string) {
   } catch {
     showToast('请在会话侧栏中触发');
   }
+}
+
+async function markPaperBindingSynced(paperId: string, bindingId: string) {
+  try {
+    const res = await app.callServerTool({
+      name: 'app_paper_mark_synced',
+      arguments: { paper_id: paperId, binding_id: bindingId },
+    });
+    if (res?.structuredContent) {
+      applySnapshot(res.structuredContent, true);
+      showToast(`已标记同步: ${bindingId}`);
+    }
+  } catch {
+    showToast('标记失败，请刷新重试');
+  }
+}
+
+function basenameOf(p: string): string {
+  const clean = String(p || '').replace(/\/+$/, '');
+  const idx = clean.lastIndexOf('/');
+  return idx >= 0 ? clean.slice(idx + 1) : clean;
 }
 
 function shortBlockLabel(n: SuperagentNode): string {
@@ -1327,6 +1451,254 @@ function renderLedgerTab(snap: BoardSnapshot): string {
   `;
 }
 
+function renderPapersTab(snap: BoardSnapshot): string {
+  const hub = snap.papers_hub;
+  const papers = hub?.papers || [];
+  if (papers.length === 0) {
+    return `
+      <section class="panel-box">
+        <div class="panel-head">
+          <div class="panel-title">📄 论文与毕业论文长期总控台</div>
+        </div>
+        <div style="color:var(--text-secondary)">尚未登记论文台账，可通过 <code>paper_manage</code> 导入现役手稿与图组席位。</div>
+      </section>
+    `;
+  }
+
+  const activePaper =
+    papers.find((p) => p.paper_id === state.selectedPaperId) || papers[0];
+  state.selectedPaperId = activePaper.paper_id;
+  const ms = activePaper.authoritative_manuscript;
+  const newerIds = activePaper.stats.newer_figures_than_manuscript || [];
+  const sortedBindings = [...(activePaper.text_bindings || [])].sort((a, b) =>
+    a.effective_status === 'needs_sync' && b.effective_status !== 'needs_sync'
+      ? -1
+      : b.effective_status === 'needs_sync' && a.effective_status !== 'needs_sync'
+        ? 1
+        : 0,
+  );
+
+  return `
+    <section class="panel-box">
+      <div class="panel-head">
+        <div>
+          <div class="panel-title">📄 论文与毕业论文长期生命周期总控</div>
+          <div style="font-size:11px;color:var(--text-secondary);margin-top:2px">
+            唯一现役席位（封存 ${hub?.total_superseded_versions || 0} 个历史淘汰目录防误改） · 图改自动标黄待同步正文 · 样品与跨稿红线锁
+          </div>
+        </div>
+        <div class="panel-sub">
+          纳管 ${papers.length} 套论文 · ${hub?.total_slots || 0} 个现役席位 · ${
+            (hub?.total_stale_bindings || 0) > 0
+              ? `⚠ ${hub?.total_stale_bindings} 处待同步正文`
+              : '✓ 全部图文一致'
+          }
+        </div>
+      </div>
+
+      <div class="paper-switcher">
+        ${papers
+          .map((p) => {
+            const stCnt = p.stats.stale_bindings_count;
+            const isAct = p.paper_id === activePaper.paper_id;
+            return `
+              <button class="paper-pill ${isAct ? 'active' : ''}" data-select-paper="${escapeHtml(p.paper_id)}">
+                <span>${escapeHtml(p.title)}</span>
+                <span class="status-chip">${escapeHtml(p.stage)}</span>
+                <span class="badge ${stCnt > 0 ? 'badge-attention' : 'badge-pass'}">
+                  ${stCnt > 0 ? `⚠ ${stCnt}待同步` : '✓ 一致'}
+                </span>
+              </button>
+            `;
+          })
+          .join('')}
+      </div>
+
+      <div class="paper-ms-box">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+          <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap">
+            <strong>👑 权威主稿:</strong>
+            <span class="model-pill mp-gemini">${escapeHtml(ms.version_tag)}</span>
+            <span style="font-family:var(--mono);font-size:11.2px;color:var(--text-primary)">${escapeHtml(basenameOf(ms.path) || ms.label)}</span>
+            <span class="badge ${ms.exists ? 'badge-pass' : 'badge-attention'}">
+              ${ms.exists ? `✓ 在盘${ms.size_kb ? ` · ${ms.size_kb} KB` : ''}` : '路径待挂载'}
+            </span>
+          </div>
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+            ${ms.mtime_iso ? `<span style="font-family:var(--mono);font-size:10px;color:var(--text-tertiary)">主稿修改: ${escapeHtml(ms.mtime_iso)}</span>` : ''}
+            ${ms.path ? `<button data-open-file="${escapeHtml(ms.path)}" data-file-cwd="${escapeHtml(activePaper.cwd)}">打开主稿</button>` : ''}
+            ${
+              activePaper.backbone_note
+                ? `<button data-open-file="${escapeHtml(activePaper.backbone_note)}" data-file-cwd="${escapeHtml(activePaper.cwd)}">主笔记 research.md</button>`
+                : ''
+            }
+          </div>
+        </div>
+        ${ms.notes ? `<div style="font-size:11px;color:var(--text-secondary)">${escapeHtml(ms.notes)}</div>` : ''}
+      </div>
+
+      ${
+        newerIds.length > 0
+          ? `<div class="paper-drift-banner">
+              <strong>⚠ 跨周图文时间差提醒：</strong>检测到现役席位 <strong>${escapeHtml(newerIds.join(', '))}</strong> 在磁盘上的最新修改时间晚于当前主稿 (<code>${escapeHtml(ms.version_tag)}</code>)。下次合稿或投递前，请按下方黄色待同步项逐条核对图注、正文样品数与温标数字。
+            </div>`
+          : ''
+      }
+
+      ${
+        sortedBindings.length > 0
+          ? `<div>
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:5px">
+                <div class="section-label" style="margin-bottom:0">🔗 图 ↔ 图注 ↔ 正文联动同步表 (${activePaper.stats.stale_bindings_count} 待同步 / ${sortedBindings.length} 总计)</div>
+                ${
+                  activePaper.stats.stale_bindings_count > 1
+                    ? `<button data-mark-paper-synced="ALL" data-paper-id="${escapeHtml(activePaper.paper_id)}">✓ 全部标为已核对同步</button>`
+                    : ''
+                }
+              </div>
+              <div class="sync-list">
+                ${sortedBindings
+                  .map((tb) => {
+                    const isStale = tb.effective_status === 'needs_sync';
+                    return `
+                      <div class="sync-row ${isStale ? 'needs-sync' : 'synced'}">
+                        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+                          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                            <span class="badge ${isStale ? 'badge-attention' : 'badge-pass'}">${isStale ? '⚠ 待同步正文' : '✓ 图文一致'}</span>
+                            <strong>${escapeHtml(tb.section)}</strong>
+                            ${tb.depends_on_slots.map((d) => `<span class="status-chip">← ${escapeHtml(d)}</span>`).join('')}
+                          </div>
+                          <div style="display:flex;align-items:center;gap:5px">
+                            ${
+                              isStale
+                                ? `<button class="active-toggle" data-mark-paper-synced="${escapeHtml(tb.binding_id)}" data-paper-id="${escapeHtml(activePaper.paper_id)}">✓ 核对完毕·消灯</button>`
+                                : `<span style="font-family:var(--mono);font-size:9.8px;color:var(--text-tertiary)">${tb.last_synced_at ? `已核对 ${escapeHtml(tb.last_synced_at.slice(0, 10))}` : '已对齐'}</span>`
+                            }
+                          </div>
+                        </div>
+                        ${
+                          tb.key_numbers_or_claims
+                            ? `<div style="font-size:11px;color:var(--text-secondary)"><strong>核对锚点:</strong> ${escapeHtml(tb.key_numbers_or_claims)}</div>`
+                            : ''
+                        }
+                        ${
+                          isStale && tb.effective_reason
+                            ? `<div style="font-size:10.8px;color:#fde047">↳ 原因: ${escapeHtml(tb.effective_reason)}</div>`
+                            : ''
+                        }
+                      </div>
+                    `;
+                  })
+                  .join('')}
+              </div>
+            </div>`
+          : ''
+      }
+
+      <div>
+        <div class="section-label">🖼️ 唯一现役席位表 (${activePaper.slots.length} 个现役席位 · 严禁新会话在淘汰目录上分叉)</div>
+        <div class="slots-grid">
+          ${activePaper.slots
+            .map(
+              (sl) => `
+              <div class="slot-card kind-${escapeHtml(sl.kind)}">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap">
+                  <div>
+                    <strong style="font-family:var(--mono);color:var(--accent)">${escapeHtml(sl.slot_id)}</strong>
+                    <strong style="margin-left:5px">${escapeHtml(sl.title)}</strong>
+                  </div>
+                  <div style="display:flex;align-items:center;gap:4px">
+                    ${sl.newer_than_manuscript ? `<span class="badge badge-attention">新于主稿</span>` : ''}
+                    <span class="badge badge-pass">现役 ${escapeHtml(sl.active_version)}</span>
+                  </div>
+                </div>
+
+                <div class="file-pills">
+                  ${
+                    sl.active_path
+                      ? `<span class="file-pill" data-open-file="${escapeHtml(sl.active_path)}" data-file-cwd="${escapeHtml(activePaper.cwd)}" data-hover-tip="${escapeHtml(`现役路径: ${sl.active_path}\n状态: ${sl.active_exists ? `在盘 (${sl.active_mtime_iso})` : '未检出'}`)}">📄 ${escapeHtml(basenameOf(sl.active_path))}</span>`
+                      : ''
+                  }
+                  ${
+                    sl.source_project
+                      ? `<span class="file-pill" style="color:var(--codex)" data-open-file="${escapeHtml(sl.source_project)}" data-file-cwd="${escapeHtml(activePaper.cwd)}" data-hover-tip="${escapeHtml(`可编辑工程/脚本: ${sl.source_project}`)}">🛠️ ${escapeHtml(basenameOf(sl.source_project))}</span>`
+                      : ''
+                  }
+                </div>
+
+                ${
+                  sl.samples_included && sl.samples_included.length > 0
+                    ? `<div style="display:flex;flex-wrap:wrap;gap:4px">
+                        ${sl.samples_included.map((smp) => `<span class="status-chip">🧪 ${escapeHtml(smp)}</span>`).join('')}
+                      </div>`
+                    : ''
+                }
+
+                ${sl.notes ? `<div style="font-size:10.9px;color:var(--text-secondary);line-height:1.36">${escapeHtml(sl.notes)}</div>` : ''}
+
+                ${
+                  sl.superseded_versions && sl.superseded_versions.length > 0
+                    ? `<details class="slot-superseded">
+                        <summary style="cursor:pointer">🕘 已封存淘汰版 (${sl.superseded_versions.length} 版历史迭代，禁止继续修改)</summary>
+                        <div style="display:flex;flex-direction:column;gap:3px;margin-top:5px">
+                          ${sl.superseded_versions
+                            .map(
+                              (sv) =>
+                                `<div style="font-family:var(--mono);font-size:9.8px;line-height:1.35">• <strong>${escapeHtml(sv.version)}</strong> (${escapeHtml(basenameOf(sv.path))})${sv.reason ? ` — ${escapeHtml(sv.reason)}` : ''}</div>`,
+                            )
+                            .join('')}
+                        </div>
+                      </details>`
+                    : ''
+                }
+              </div>
+            `,
+            )
+            .join('')}
+        </div>
+      </div>
+
+      ${
+        activePaper.locked_decisions && activePaper.locked_decisions.length > 0
+          ? `<div>
+              <div class="section-label">🔒 不可逆修稿红线与样品/跨稿隔离锁 (${activePaper.locked_decisions.length})</div>
+              <div class="locks-grid">
+                ${activePaper.locked_decisions
+                  .map(
+                    (lk) => `
+                    <div class="lock-card">
+                      <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
+                        <strong style="font-family:var(--mono);color:#fca5a5">${escapeHtml(lk.id)} · ${escapeHtml(lk.category)}</strong>
+                        ${lk.date ? `<span style="font-family:var(--mono);font-size:9.5px;color:var(--text-tertiary)">${escapeHtml(lk.date)}</span>` : ''}
+                      </div>
+                      <div style="color:var(--text-primary);line-height:1.38">${escapeHtml(lk.rule)}</div>
+                      ${lk.rationale ? `<div style="font-size:10.4px;color:var(--text-secondary)">依据: ${escapeHtml(lk.rationale)}</div>` : ''}
+                    </div>
+                  `,
+                  )
+                  .join('')}
+              </div>
+            </div>`
+          : ''
+      }
+
+      ${
+        activePaper.revision_log && activePaper.revision_log.length > 0
+          ? `<div>
+              <div class="section-label">📜 长期修稿演进里程碑 (${activePaper.revision_log.length})</div>
+              <div class="code-box" style="max-height:150px">${activePaper.revision_log
+                .map(
+                  (lg) =>
+                    `[${(lg.ts || '').slice(0, 16).replace('T', ' ')}] (${lg.slot_id}) ${lg.summary}`,
+                )
+                .join('\n')}</div>
+            </div>`
+          : ''
+      }
+    </section>
+  `;
+}
+
 function renderClickDrawer(node: SuperagentNode): string {
   const files = [...new Set([...(node.changed_files || []), ...(node.target_files || [])])];
   const authBad =
@@ -1593,6 +1965,7 @@ function render() {
       <nav class="tabs-bar">
         <div class="tab-group">
           <button class="tab-btn ${state.activeTab === 'tree' ? 'active' : ''}" data-tab="tree">🌲 实时进程 (主页)</button>
+          <button class="tab-btn ${state.activeTab === 'papers' ? 'active' : ''}" data-tab="papers">📄 论文总控 (${snap.papers_hub?.paper_count || 0}${(snap.papers_hub?.total_stale_bindings || 0) > 0 ? ` · ⚠${snap.papers_hub?.total_stale_bindings}` : ''})</button>
           <button class="tab-btn ${state.activeTab === 'division' ? 'active' : ''}" data-tab="division">⚡ 分工矩阵 (5)</button>
           <button class="tab-btn ${state.activeTab === 'aitp' ? 'active' : ''}" data-tab="aitp">🧭 AITP 监控 (${snap.aitp?.invoked_unique_count || 0}/${snap.aitp?.installed_count || 11})</button>
           <button class="tab-btn ${state.activeTab === 'ledger' ? 'active' : ''}" data-tab="ledger">📋 事件台账 (${snap.total_nodes})</button>
@@ -1612,11 +1985,13 @@ function render() {
       ${
         state.activeTab === 'tree'
           ? `${renderHomepageLegend(snap)}${renderVerticalTimeTreeCanvas(snap)}`
-          : state.activeTab === 'division'
-            ? renderDivisionTab(snap)
-            : state.activeTab === 'aitp'
-              ? renderAitpTab(snap)
-              : renderLedgerTab(snap)
+          : state.activeTab === 'papers'
+            ? renderPapersTab(snap)
+            : state.activeTab === 'division'
+              ? renderDivisionTab(snap)
+              : state.activeTab === 'aitp'
+                ? renderAitpTab(snap)
+                : renderLedgerTab(snap)
       }
 
       <div id="hover-card" class="hover-card" style="display:none"></div>
@@ -1814,6 +2189,21 @@ function render() {
     el.addEventListener('click', () => {
       const p = el.dataset.sendPrompt || '';
       if (p) void sendFollowupPrompt(p);
+    });
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-select-paper]').forEach((el) => {
+    el.addEventListener('click', () => {
+      state.selectedPaperId = el.dataset.selectPaper || null;
+      render();
+    });
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-mark-paper-synced]').forEach((el) => {
+    el.addEventListener('click', () => {
+      const bid = el.dataset.markPaperSynced || '';
+      const pid = el.dataset.paperId || state.selectedPaperId || '';
+      if (pid && bid) void markPaperBindingSynced(pid, bid);
     });
   });
 }

@@ -35,6 +35,7 @@ Antigravity (**Gemini 4 family**) and local **Codex CLI** (`0.166.0+` via ChatGP
 
 ## 3. Unified MCP Tools & >3m Long-Run Note
 
-- `open_superagent_board`, `record_agent_step`, `codex_dispatch`, `codex_reply`, `fast_path_gate`, `codex_blind_review`, `recall_lookup`.
+- `open_superagent_board`, `record_agent_step`, `codex_dispatch`, `codex_reply`, `fast_path_gate`, `codex_blind_review`, `recall_lookup`, **`paper_status`**, **`paper_manage`**.
+- **Paper & Figure Guardrails**: Before dispatching a paper figure or manuscript ticket to Codex, call `paper_status(paper_id=..., include_brief=True)` and pass its `worker_guardrail_brief` (canonical active paths + locked sample/data-split redlines) into `extra_constraints` so Codex never edits a superseded folder or re-introduces excluded samples. After updating a figure slot, call `paper_manage(action="update_slot", ...)`.
 - For long `gpt-6.3-astra` (`high`/`xhigh`/`max`) runs that may exceed the 3-minute MCP RPC timeout, invoke `server/cli.py` (or `engine.*`) via `run_command`; it streams live `.active/<id>.json` telemetry identically to the dashboard.
 - **Subscription Without Authority**: Workers never edit `research.md`, `STATE.md`, `AGENTS.md`, or `research-knowledge/`.

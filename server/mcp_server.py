@@ -35,7 +35,7 @@ import engine  # noqa: E402
 
 SERVER_INFO = {
     "name": "codex-superagent",
-    "version": "0.9.1",
+    "version": "1.0.0",
 }
 
 SUPPORTED_PROTOCOL_VERSIONS = (
@@ -305,6 +305,85 @@ TOOLS: List[Dict[str, Any]] = [
             },
         },
     },
+    {
+        "name": "paper_status",
+        "description": (
+            "Long-Term Paper & Thesis Lifecycle Hub: inspect managed papers/theses, authoritative manuscript "
+            "paths & live disk mtimes, canonical ACTIVE figure/chapter slots (preventing edits on superseded "
+            "dated folders), automatic figure->text stale/dirty sync alerts, and locked sample/data-split redlines. "
+            "ALWAYS call this before revising a paper, thesis chapter, or scientific figure."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "paper_id": {"type": "string", "description": "Optional specific paper_id (omit to list all papers)."},
+                "include_brief": {
+                    "type": "boolean",
+                    "default": True,
+                    "description": "Include ready-to-inject worker_guardrail_brief markdown.",
+                },
+                "manifest_path": {"type": "string"},
+            },
+        },
+    },
+    {
+        "name": "paper_manage",
+        "description": (
+            "Mutate Long-Term Paper & Thesis Lifecycle state (`papers_manifest.json`). "
+            "Use `action='update_slot'` when promoting a new figure/table/chapter version (automatically archives "
+            "the old active version into `superseded_versions` and cascades `needs_sync` yellow alerts onto all "
+            "bound captions/manuscript sections!), `action='mark_text_synced'` after verifying/updating manuscript "
+            "prose to match updated figures, `action='add_decision_lock'` to lock sample exclusions or cross-paper "
+            "data-split boundaries, `action='upsert_text_binding'` to bind prose sections to figure slots, or "
+            "`action='upsert_paper'` / `action='log_note'`."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "required": ["action", "paper_id"],
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": [
+                        "upsert_paper",
+                        "update_slot",
+                        "upsert_text_binding",
+                        "mark_text_synced",
+                        "flag_text_stale",
+                        "add_decision_lock",
+                        "log_note",
+                    ],
+                },
+                "paper_id": {"type": "string"},
+                "title": {"type": "string"},
+                "stage": {"type": "string"},
+                "venue_or_type": {"type": "string"},
+                "cwd": {"type": "string"},
+                "backbone_note": {"type": "string"},
+                "authoritative_manuscript": {"type": "object"},
+                "slot_id": {"type": "string", "description": "e.g. 'FIG-1', 'FIG-2', 'SI-3', 'CH-3'"},
+                "slot_title": {"type": "string"},
+                "slot_kind": {"type": "string", "enum": ["figure", "si_figure", "table", "chapter"]},
+                "active_version": {"type": "string"},
+                "active_path": {"type": "string"},
+                "source_project": {"type": "string"},
+                "samples_included": {"type": "array", "items": {"type": "string"}},
+                "supersede_reason": {"type": "string"},
+                "linked_mandate": {"type": "string"},
+                "binding_id": {"type": "string", "description": "Text binding ID (or 'ALL' for mark_text_synced)."},
+                "section": {"type": "string"},
+                "depends_on_slots": {"type": "array", "items": {"type": "string"}},
+                "key_numbers_or_claims": {"type": "string"},
+                "stale_reason": {"type": "string"},
+                "lock_id": {"type": "string"},
+                "lock_category": {"type": "string"},
+                "lock_rule": {"type": "string"},
+                "lock_rationale": {"type": "string"},
+                "notes": {"type": "string"},
+                "actor": {"type": "string"},
+                "manifest_path": {"type": "string"},
+            },
+        },
+    },
     # App-only tools (invisible to LLM, callable by the MCP App UI)
     {
         "name": "app_get_board_snapshot",
@@ -329,6 +408,20 @@ TOOLS: List[Dict[str, Any]] = [
             "properties": {
                 "spill_dir": {"type": "string"},
                 "filename": {"type": "string", "default": "response.md"},
+            },
+        },
+        "_meta": APP_ONLY_META,
+    },
+    {
+        "name": "app_paper_mark_synced",
+        "title": "Mark Paper Text Binding Synced",
+        "description": "App-only UI toggle to mark a manuscript text binding as synced after author verification.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["paper_id", "binding_id"],
+            "properties": {
+                "paper_id": {"type": "string"},
+                "binding_id": {"type": "string"},
             },
         },
         "_meta": APP_ONLY_META,
@@ -392,6 +485,28 @@ def _call_tool(name: str, arguments: Dict[str, Any]) -> Tuple[str, Dict[str, Any
     if name == "recall_lookup":
         res = engine.recall_lookup(**args)
         return json.dumps(res, indent=2, ensure_ascii=False), res
+
+    if name == "paper_status":
+        res = engine.get_papers_hub_snapshot(
+            paper_id=args.get("paper_id"),
+            include_brief=bool(args.get("include_brief", True)),
+            manifest_path=args.get("manifest_path"),
+        )
+        return json.dumps(res, indent=2, ensure_ascii=False), res
+
+    if name == "paper_manage":
+        res = engine.paper_manage(**args)
+        return json.dumps(res, indent=2, ensure_ascii=False), res
+
+    if name == "app_paper_mark_synced":
+        engine.paper_manage(
+            action="mark_text_synced",
+            paper_id=args["paper_id"],
+            binding_id=args["binding_id"],
+            actor="Author UI Check",
+        )
+        snap = engine.get_board_snapshot()
+        return f"Marked {args['paper_id']}::{args['binding_id']} synced", snap
 
     raise ValueError(f"Unknown tool: {name}")
 

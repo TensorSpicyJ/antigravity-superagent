@@ -1135,6 +1135,137 @@ button.active-toggle {
   gap: 6px;
 }
 
+/* =========================================================================
+   LONG-TERM PAPER & THESIS LIFECYCLE HUB (📄 论文总控 — Zero Blinking Animations)
+   ========================================================================= */
+
+.paper-switcher {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.paper-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-primary);
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.paper-pill:hover {
+  border-color: var(--accent);
+  color: var(--text-primary);
+}
+
+.paper-pill.active {
+  background: var(--accent-dim);
+  border-color: var(--accent);
+  color: var(--text-primary);
+}
+
+.paper-ms-box {
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-primary);
+  border-left: 3.5px solid var(--gemini);
+  border-radius: 9px;
+  padding: 9px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.paper-drift-banner {
+  background: rgba(234, 179, 8, 0.11);
+  border: 1px solid rgba(234, 179, 8, 0.38);
+  border-left: 3.5px solid var(--warn);
+  border-radius: 8px;
+  padding: 7px 10px;
+  font-size: 11.3px;
+  color: #fef08a;
+  line-height: 1.4;
+}
+
+.sync-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sync-row {
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-primary);
+  border-left: 3.5px solid var(--ok);
+  border-radius: 8px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.sync-row.needs-sync {
+  border-color: rgba(234, 179, 8, 0.42);
+  border-left-color: var(--warn);
+  background: rgba(234, 179, 8, 0.06);
+}
+
+.slots-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+  gap: 8px;
+}
+
+.slot-card {
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-primary);
+  border-left: 3.5px solid var(--ok);
+  border-radius: 9px;
+  padding: 9px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.slot-card.kind-si_figure {
+  border-left-color: #60a5fa;
+}
+
+.slot-card.kind-chapter {
+  border-left-color: var(--codex);
+}
+
+.slot-superseded {
+  margin-top: 2px;
+  padding-top: 5px;
+  border-top: 1px dashed var(--border-primary);
+  font-size: 10.5px;
+  color: var(--text-tertiary);
+}
+
+.locks-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(245px, 1fr));
+  gap: 8px;
+}
+
+.lock-card {
+  background: rgba(248, 113, 113, 0.055);
+  border: 1px solid rgba(248, 113, 113, 0.28);
+  border-left: 3.5px solid var(--err);
+  border-radius: 8px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11.2px;
+}
+
 .ledger-row {
   background: var(--bg-tertiary);
   border: 1px solid var(--border-primary);
