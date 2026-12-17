@@ -108,6 +108,8 @@ interface SuperagentNode {
   is_active?: boolean;
   goal_line?: string;
   outcome_line?: string;
+  goal_full?: string;
+  outcome_full?: string;
   subloop_note?: string;
   side_tools?: SideToolBlock[];
   aitp_skills: string[];
@@ -421,7 +423,23 @@ const state: {
   canMessage: boolean;
   canUpdateContext: boolean;
   inFlight: boolean;
+  pendingRender: boolean;
   toastText: string | null;
+  canvas: {
+    scale: number;
+    panX: number;
+    panY: number;
+    fittedTopic: string;
+    stageW: number;
+    stageH: number;
+    isDragging: boolean;
+    didMove: boolean;
+    startClientX: number;
+    startClientY: number;
+    startPanX: number;
+    startPanY: number;
+    suppressClickUntil: number;
+  };
 } = {
   snapshot: null,
   lastFingerprint: '',
@@ -439,10 +457,26 @@ const state: {
   canMessage: false,
   canUpdateContext: false,
   inFlight: false,
+  pendingRender: false,
   toastText: null,
+  canvas: {
+    scale: 1,
+    panX: 10,
+    panY: 8,
+    fittedTopic: '',
+    stageW: 600,
+    stageH: 520,
+    isDragging: false,
+    didMove: false,
+    startClientX: 0,
+    startClientY: 0,
+    startPanX: 0,
+    startPanY: 0,
+    suppressClickUntil: 0,
+  },
 };
 
-const app = new App({ name: '反重力 Superagent', version: '1.0.3' }, {});
+const app = new App({ name: '反重力 Superagent', version: '1.1.0' }, {});
 const nodeLookup = new Map<string, SuperagentNode>();
 const sideToolLookup = new Map<string, { node: SuperagentNode; tool: SideToolBlock }>();
 
@@ -509,6 +543,11 @@ function applySnapshot(data: unknown, forceRender = false) {
       nodeLookup.set(nodeKey(n), n);
     }
   }
+  if (state.canvas.isDragging) {
+    state.pendingRender = true;
+    return;
+  }
+  state.pendingRender = false;
   render();
 }
 
@@ -1199,54 +1238,122 @@ function renderVerticalTimeTreeCanvas(snap: BoardSnapshot, currentTopic: string)
   });
 
   const stageH = Math.max(480, cursorY + 18);
+  state.canvas.stageW = stageW;
+  state.canvas.stageH = stageH;
 
   svgPaths.unshift(
     `<line class="time-rail-line" x1="${railW}" y1="12" x2="${railW}" y2="${stageH - 12}" />`,
     `<polygon points="${railW},${stageH - 8} ${railW - 3.5},${stageH - 15} ${railW + 3.5},${stageH - 15}" fill="rgba(255,255,255,0.22)" />`,
   );
 
+  const tf = `translate(${Math.round(state.canvas.panX)}px, ${Math.round(state.canvas.panY)}px) scale(${state.canvas.scale.toFixed(3)})`;
+
   return `
     <div class="graph-viewport" id="graph-viewport">
-      <div class="graph-stage" style="width:${stageW}px;height:${stageH}px">
+      <div class="graph-stage" id="graph-stage" style="width:${stageW}px;height:${stageH}px;transform:${tf}">
         <svg class="graph-svg-layer" width="${stageW}" height="${stageH}" viewBox="0 0 ${stageW} ${stageH}">
           ${svgPaths.join('')}
         </svg>
         ${htmlItems.join('')}
       </div>
+      <div class="canvas-hint">按住拖动画布 · 滚轮缩放 · 悬停看完整文字</div>
+      <div class="canvas-hud" id="canvas-hud">
+        <button id="zoom-out-btn" title="缩小">−</button>
+        <button id="zoom-reset-btn" title="重置为 100% 原始比例">${Math.round(state.canvas.scale * 100)}%</button>
+        <button id="zoom-in-btn" title="放大">+</button>
+        <button id="zoom-fit-btn" title="自动缩放铺满当前窗口宽度">⊡ 适配窗口</button>
+      </div>
     </div>
   `;
 }
 
+function applyCanvasTransformDom() {
+  const stageEl = document.getElementById('graph-stage');
+  if (stageEl) {
+    stageEl.style.transform = `translate(${Math.round(state.canvas.panX)}px, ${Math.round(state.canvas.panY)}px) scale(${state.canvas.scale.toFixed(3)})`;
+  }
+  const resetBtn = document.getElementById('zoom-reset-btn');
+  if (resetBtn) {
+    resetBtn.textContent = `${Math.round(state.canvas.scale * 100)}%`;
+  }
+}
+
+function zoomCanvasAtPoint(newScaleRaw: number, focalX: number, focalY: number) {
+  const oldScale = state.canvas.scale;
+  const newScale = Math.max(0.25, Math.min(2.2, newScaleRaw));
+  if (Math.abs(newScale - oldScale) < 0.001) return;
+  state.canvas.panX = focalX - (focalX - state.canvas.panX) * (newScale / oldScale);
+  state.canvas.panY = focalY - (focalY - state.canvas.panY) * (newScale / oldScale);
+  state.canvas.scale = newScale;
+  applyCanvasTransformDom();
+}
+
+function fitCanvasToViewport(topicForRecord?: string) {
+  const vp = document.getElementById('graph-viewport');
+  if (!vp) return;
+  const vw = vp.clientWidth;
+  if (vw <= 20) {
+    window.requestAnimationFrame(() => fitCanvasToViewport(topicForRecord));
+    return;
+  }
+  const sw = Math.max(200, state.canvas.stageW);
+  const fitX = (vw - 20) / sw;
+  const targetScale = Math.max(0.34, Math.min(1.0, fitX));
+  state.canvas.scale = targetScale;
+  state.canvas.panX = Math.round((vw - sw * targetScale) / 2);
+  state.canvas.panY = 8;
+  if (topicForRecord !== undefined) {
+    state.canvas.fittedTopic = topicForRecord;
+  }
+  applyCanvasTransformDom();
+}
+
 function buildNodeHoverHtml(n: SuperagentNode): string {
-  const tools = (n.substeps || []).slice(0, 5);
+  const goalBody = (n.goal_full || n.goal_line || '').trim();
+  const rawOutcome = (n.outcome_full || n.outcome_line || '').trim();
+  const outcomeBody = rawOutcome && rawOutcome !== goalBody ? rawOutcome : '';
+  const logicBadge = shortBlockLabel(n);
+
   return `
     <div class="hc-head">
-      <div>
-        <strong style="font-family:var(--mono);color:var(--accent)">${escapeHtml(n.id)}</strong>
-        <span style="margin-left:6px;font-weight:600">${escapeHtml(n.worker_role)}</span>
+      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+        <strong style="font-family:var(--mono);font-size:12.5px;color:var(--accent)">${escapeHtml(n.id)}</strong>
+        <span class="status-chip">${escapeHtml(logicBadge)}</span>
       </div>
       <span class="badge badge-${escapeHtml(n.status)}">${escapeHtml(n.status.replace(/_/g, ' '))}</span>
     </div>
-    <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap">
-      <span class="model-pill ${modelPillClass(n.worker_model, n.kind)}">${escapeHtml(n.worker_model)}</span>
-      <span class="effort-pill ef-${escapeHtml(normalizeEffortKey(n.reasoning_effort, n.kind))}">${escapeHtml(formatEffortBadge(n.reasoning_effort, n.kind))}</span>
-      <span style="font-size:10.2px;color:var(--text-tertiary);font-family:var(--mono)">
-        🕒 ${escapeHtml(n.wall_time || '—')} (${escapeHtml(formatOffset(n.offset_seconds))}) · ⏱ ${n.duration_seconds || 0}s
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap">
+      <div style="display:flex;align-items:center;gap:5px">
+        <span class="model-pill ${modelPillClass(n.worker_model, n.kind)}">${escapeHtml(n.worker_model)}</span>
+        <span class="effort-pill ef-${escapeHtml(normalizeEffortKey(n.reasoning_effort, n.kind))}">${escapeHtml(formatEffortBadge(n.reasoning_effort, n.kind))}</span>
+      </div>
+      <span style="font-size:10px;color:var(--text-tertiary);font-family:var(--mono)">
+        ${escapeHtml(n.wall_time || '—')} (${escapeHtml(formatOffset(n.offset_seconds))}) · ${Math.round(n.duration_seconds || 0)}s
       </span>
     </div>
-    ${n.goal_line ? `<div class="hc-summary"><strong style="color:var(--text-primary)">目标:</strong> ${escapeHtml(n.goal_line)}</div>` : ''}
-    ${n.outcome_line ? `<div class="hc-summary"><strong style="color:var(--ok)">结论/产出:</strong> ${escapeHtml(n.outcome_line)}</div>` : ''}
     ${
-      n.aitp_skills && n.aitp_skills.length > 0
-        ? `<div style="font-size:10.5px;color:var(--gemini);font-family:var(--mono)">🧭 AITP: ${escapeHtml(n.aitp_skills.join(', '))}</div>`
+      goalBody
+        ? `<div class="hc-section-box">
+            <div style="font-size:10.2px;font-weight:700;color:var(--accent)">🎯 任务内容与逻辑承接</div>
+            <div class="hc-summary">${escapeHtml(goalBody)}</div>
+          </div>`
         : ''
     }
     ${
-      tools.length > 0
-        ? `<div class="hc-tools">${tools.map((t) => `<div>${escapeHtml(t.icon)} ${escapeHtml(t.title.slice(0, 62))}</div>`).join('')}${(n.substeps || []).length > 5 ? `<div style="color:var(--text-tertiary)">…共 ${(n.substeps || []).length} 项工具/步骤</div>` : ''}</div>`
+      outcomeBody
+        ? `<div class="hc-section-box">
+            <div style="font-size:10.2px;font-weight:700;color:${
+              n.status === 'fail' || n.status === 'block'
+                ? 'var(--err)'
+                : n.status === 'revise' || n.status === 'pass_with_caveats'
+                  ? 'var(--warn)'
+                  : 'var(--ok)'
+            }">✦ 核心结论与结果</div>
+            <div class="hc-summary">${escapeHtml(outcomeBody)}</div>
+          </div>`
         : ''
     }
-    <div class="hc-hint">点击节点查看完整详情 / 原始日志</div>
+    <div class="hc-hint">点击方块可查看原始文件与完整日志（工具/AITP 见右侧小方块）</div>
   `;
 }
 
@@ -2113,6 +2220,7 @@ function render() {
   // Homepage controls
   document.getElementById('toggle-tools-btn')?.addEventListener('click', () => {
     state.showSideTools = !state.showSideTools;
+    state.canvas.fittedTopic = '';
     render();
   });
 
@@ -2153,10 +2261,71 @@ function render() {
         state.selectedTopic = tp;
         state.userPinnedTopic = true;
       }
+      state.canvas.fittedTopic = '';
       render();
-      const vp = document.getElementById('graph-viewport');
-      if (vp) vp.scrollTop = 0;
     });
+  });
+
+  // Free Infinite Canvas: Pan, Wheel Zoom & HUD Controls
+  if (state.activeTab === 'tree' && currentTopic && state.canvas.fittedTopic !== currentTopic) {
+    fitCanvasToViewport(currentTopic);
+  }
+
+  const vpEl = document.getElementById('graph-viewport');
+  if (vpEl) {
+    vpEl.addEventListener(
+      'wheel',
+      (ev) => {
+        ev.preventDefault();
+        const rect = vpEl.getBoundingClientRect();
+        const mx = ev.clientX - rect.left;
+        const my = ev.clientY - rect.top;
+        const factor = Math.exp(-ev.deltaY * 0.0014);
+        zoomCanvasAtPoint(state.canvas.scale * factor, mx, my);
+      },
+      { passive: false },
+    );
+
+    vpEl.addEventListener('pointerdown', (ev) => {
+      if (ev.button !== 0 && ev.button !== 1) return;
+      const target = ev.target as HTMLElement | null;
+      if (target && target.closest('#canvas-hud')) return;
+      state.canvas.isDragging = true;
+      state.canvas.didMove = false;
+      state.canvas.startClientX = ev.clientX;
+      state.canvas.startClientY = ev.clientY;
+      state.canvas.startPanX = state.canvas.panX;
+      state.canvas.startPanY = state.canvas.panY;
+    });
+  }
+
+  document.getElementById('zoom-in-btn')?.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    const vp = document.getElementById('graph-viewport');
+    const cx = vp ? vp.clientWidth / 2 : 240;
+    const cy = vp ? vp.clientHeight / 2 : 220;
+    zoomCanvasAtPoint(state.canvas.scale * 1.22, cx, cy);
+  });
+
+  document.getElementById('zoom-out-btn')?.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    const vp = document.getElementById('graph-viewport');
+    const cx = vp ? vp.clientWidth / 2 : 240;
+    const cy = vp ? vp.clientHeight / 2 : 220;
+    zoomCanvasAtPoint(state.canvas.scale / 1.22, cx, cy);
+  });
+
+  document.getElementById('zoom-reset-btn')?.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    const vp = document.getElementById('graph-viewport');
+    const cx = vp ? vp.clientWidth / 2 : 240;
+    const cy = vp ? vp.clientHeight / 2 : 220;
+    zoomCanvasAtPoint(1.0, cx, cy);
+  });
+
+  document.getElementById('zoom-fit-btn')?.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    fitCanvasToViewport(currentTopic);
   });
 
   document.getElementById('clear-filter-btn')?.addEventListener('click', () => {
@@ -2230,6 +2399,7 @@ function render() {
         hoverCard.style.display = 'none';
       });
       el.addEventListener('click', (ev) => {
+        if (Date.now() < state.canvas.suppressClickUntil) return;
         ev.stopPropagation();
         const sk = el.dataset.sideToolKey || '';
         const entry = sideToolLookup.get(sk);
@@ -2260,9 +2430,10 @@ function render() {
     });
   }
 
-  // Click Main Block / Ledger Row -> Open Detail Drawer
+  // Click Main Block / Ledger Row -> Open Detail Drawer (suppressed right after a pan drag!)
   document.querySelectorAll<HTMLElement>('[data-node-key]').forEach((el) => {
     el.addEventListener('click', (ev) => {
+      if (Date.now() < state.canvas.suppressClickUntil) return;
       ev.stopPropagation();
       const k = el.dataset.nodeKey || null;
       state.drawerNodeKey = k;
@@ -2342,6 +2513,41 @@ window.addEventListener('keydown', (ev) => {
     render();
   }
 });
+
+window.addEventListener('pointermove', (ev) => {
+  if (!state.canvas.isDragging) return;
+  const dx = ev.clientX - state.canvas.startClientX;
+  const dy = ev.clientY - state.canvas.startClientY;
+  if (!state.canvas.didMove && Math.hypot(dx, dy) > 4) {
+    state.canvas.didMove = true;
+    document.getElementById('graph-viewport')?.classList.add('is-panning');
+    const hc = document.getElementById('hover-card');
+    if (hc) hc.style.display = 'none';
+  }
+  if (state.canvas.didMove) {
+    state.canvas.panX = state.canvas.startPanX + dx;
+    state.canvas.panY = state.canvas.startPanY + dy;
+    applyCanvasTransformDom();
+  }
+});
+
+function finishCanvasDrag() {
+  if (!state.canvas.isDragging) return;
+  const moved = state.canvas.didMove;
+  state.canvas.isDragging = false;
+  state.canvas.didMove = false;
+  document.getElementById('graph-viewport')?.classList.remove('is-panning');
+  if (moved) {
+    state.canvas.suppressClickUntil = Date.now() + 140;
+  }
+  if (state.pendingRender) {
+    state.pendingRender = false;
+    render();
+  }
+}
+
+window.addEventListener('pointerup', finishCanvasDrag);
+window.addEventListener('pointercancel', finishCanvasDrag);
 
 async function boot() {
   render();

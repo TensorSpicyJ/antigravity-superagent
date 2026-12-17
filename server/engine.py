@@ -2027,7 +2027,13 @@ def _clean_human_line(text: str, cwd: str = "", max_len: int = 86) -> str:
     return s
 
 
-def _read_prompt_section(run_dir: Path, heading_prefixes: Tuple[str, ...]) -> str:
+def _read_prompt_section(
+    run_dir: Path,
+    heading_prefixes: Tuple[str, ...],
+    *,
+    max_chars: int = 260,
+    keep_newlines: bool = False,
+) -> str:
     prompt_file = run_dir / "prompt.md"
     if not prompt_file.exists():
         return ""
@@ -2037,6 +2043,7 @@ def _read_prompt_section(run_dir: Path, heading_prefixes: Tuple[str, ...]) -> st
         return ""
     capturing = False
     collected: List[str] = []
+    total_len = 0
     for ln in lines:
         stripped = ln.strip()
         if stripped.startswith("## "):
@@ -2048,9 +2055,10 @@ def _read_prompt_section(run_dir: Path, heading_prefixes: Tuple[str, ...]) -> st
                 break
         elif capturing and stripped:
             collected.append(stripped)
-            if len(" ".join(collected)) > 260:
+            total_len += len(stripped) + 1
+            if total_len > max_chars:
                 break
-    return " ".join(collected)
+    return ("\n".join(collected) if keep_newlines else " ".join(collected))
 
 
 def _strip_prompt_mechanics(text: str, cwd: str = "") -> str:
@@ -2223,8 +2231,16 @@ def _extract_goal_and_outcome(summary: Dict[str, Any], run_dir: Path, cwd: str =
         if impl:
             outcome = _first_sentence(impl, cwd=cwd, max_len=96)
         else:
-            sents = [s.strip() for s in re.split(r"[。！？\n]+", resp) if s.strip()]
-            outcome = _first_sentence(sents[1] if len(sents) > 1 else (sents[0] if sents else "已完成本步内容交付"), cwd=cwd, max_len=96)
+            sents = [s.strip() for s in re.split(r"[。！？;\n]+", resp) if s.strip()]
+            if len(sents) > 1:
+                outcome = _first_sentence("；".join(sents[1:3]), cwd=cwd, max_len=96)
+            elif sents and len(sents[0]) > 64 and (", " in sents[0] or "，" in sents[0]):
+                sep_c = "，" if "，" in sents[0] else ", "
+                parts_c = sents[0].split(sep_c, 1)
+                goal = _clean_human_line(parts_c[0].strip(), cwd=cwd, max_len=92)
+                outcome = _clean_human_line(parts_c[1].strip(), cwd=cwd, max_len=96)
+            else:
+                outcome = "已完成本步内容修订与交付"
         return goal, outcome
 
     if kind in ("ticket", "ticket_reply"):
@@ -2291,6 +2307,167 @@ def _extract_goal_and_outcome(summary: Dict[str, Any], run_dir: Path, cwd: str =
     goal = _first_sentence(m_sum or resp or f"推进步骤 {kind}", cwd=cwd, max_len=92)
     outcome = _first_sentence(resp, cwd=cwd, max_len=94)
     return goal, outcome
+
+
+def _clean_full_prose(text: str, cwd: str = "", max_chars: int = 1350) -> str:
+    """Format multi-line scientific/task prose cleanly for hover reading without 90-char truncation."""
+    raw = _strip_prompt_mechanics(text, cwd=cwd)
+    if not raw:
+        return ""
+    latex_repls = [
+        (r"\\le\b|\\leq\b", "≤"),
+        (r"\\ge\b|\\geq\b", "≥"),
+        (r"\\neq\b|\\ne\b", "≠"),
+        (r"\\approx\b", "≈"),
+        (r"\\pm\b", "±"),
+        (r"\\times\b", "×"),
+        (r"\\cdot\b", "·"),
+        (r"\\to\b|\\rightarrow\b", "→"),
+        (r"\\in\b", "∈"),
+    ]
+    for pat, rep in latex_repls:
+        raw = re.sub(pat, rep, raw)
+    raw = re.sub(r"\\\(|\\\)|\\\[|\\\]", "", raw)
+    raw = raw.replace("**", "").replace("`", "")
+    out_lines: List[str] = []
+    for ln in raw.splitlines():
+        s = " ".join(ln.strip().split())
+        if not s:
+            continue
+        out_lines.append(s)
+    joined = "\n".join(out_lines)
+    if len(joined) > max_chars:
+        cut = joined[:max_chars]
+        last_nl = max(cut.rfind("。"), cut.rfind(". "), cut.rfind("\n"))
+        joined = (cut[: last_nl + 1] if last_nl > int(max_chars * 0.55) else cut.rstrip()) + " …"
+    return joined
+
+
+def _extract_codex_full_prose(resp: str, cwd: str = "") -> str:
+    """Extract complete Result + Checks/Findings + Caveats + Implication from Codex response, skipping file-link lists."""
+    lines = [ln.strip() for ln in str(resp or "").splitlines() if ln.strip()]
+    if not lines:
+        return ""
+    skip_artifacts = False
+    kept: List[str] = []
+    sec_hdr_re = re.compile(r"^(?:#+\s*|\d+[.)]\s*)\*{0,2}([A-Za-z\u4e00-\u9fa5 &]+)\*{0,2}\s*[:：]?(.*)$")
+    for ln in lines:
+        if ln.startswith("{"):
+            continue
+        m_sec = sec_hdr_re.match(ln)
+        if m_sec:
+            sec_title = m_sec.group(1).strip().lower()
+            rest = m_sec.group(2).strip()
+            if any(k in sec_title for k in ("artifact", "files", "产物", "文件")):
+                skip_artifacts = True
+                continue
+            skip_artifacts = False
+            if rest:
+                kept.append(f"• {m_sec.group(1).strip()}: {rest}")
+            continue
+        if skip_artifacts:
+            continue
+        if "](" in ln and ln.startswith(("-", "*")):
+            continue
+        kept.append(ln)
+    return _clean_full_prose("\n".join(kept), cwd=cwd, max_chars=1350)
+
+
+def _extract_full_content_and_conclusion(
+    summary: Dict[str, Any],
+    run_dir: Path,
+    cwd: str = "",
+    fallback_goal: str = "",
+    fallback_outcome: str = "",
+) -> Tuple[str, str]:
+    """Return untruncated (goal_full, outcome_full) for Main-Block Hover Cards (zero tools/AITP clutter)."""
+    kind = str(summary.get("kind") or "ticket")
+    is_active = bool(summary.get("is_active") or summary.get("status") == "active")
+    m_sum = str(summary.get("mandate_summary") or "").strip()
+    if m_sum.lower() == "ad-hoc bounded task":
+        m_sum = ""
+    resp = str(summary.get("response") or "").strip()
+    impl = str(summary.get("proposed_implication") or "").strip()
+    structured = (
+        summary.get("structured_response")
+        if isinstance(summary.get("structured_response"), dict)
+        else {}
+    )
+
+    if is_active:
+        p_task = _read_prompt_section(
+            run_dir,
+            ("Task", "Review Question", "Follow-up"),
+            max_chars=1200,
+            keep_newlines=True,
+        )
+        g_full = _clean_full_prose(p_task or str(summary.get("task_preview") or m_sum), cwd=cwd, max_chars=1100)
+        return (g_full or fallback_goal), fallback_outcome
+
+    if kind == "mandate":
+        g_full = _clean_full_prose(m_sum or resp, cwd=cwd, max_chars=900)
+        o_full = _clean_full_prose(resp, cwd=cwd, max_chars=1200) if (resp and resp != m_sum) else fallback_outcome
+        return (g_full or fallback_goal), (o_full or fallback_outcome)
+
+    if kind in ("gemini_ticket", "integration", "note"):
+        if m_sum and resp and m_sum != resp:
+            g_full = _clean_full_prose(m_sum, cwd=cwd, max_chars=800)
+            o_full = _clean_full_prose(resp + (f"\n下一步影响: {impl}" if impl else ""), cwd=cwd, max_chars=1400)
+            return g_full, o_full
+        if "：" in resp[:110] or ":" in resp[:80]:
+            sep = "：" if "：" in resp[:110] else ":"
+            head, tail = resp.split(sep, 1)
+            g_full = _clean_full_prose(head.strip(), cwd=cwd, max_chars=600)
+            o_full = _clean_full_prose(tail.strip() + (f"\n下一步影响: {impl}" if impl else ""), cwd=cwd, max_chars=1400)
+            return g_full, o_full
+        full_body = _clean_full_prose(resp, cwd=cwd, max_chars=1400)
+        o_body = _clean_full_prose(impl, cwd=cwd, max_chars=600) if impl else ""
+        return (full_body or fallback_goal), o_body
+
+    if kind in ("ticket", "ticket_reply"):
+        sec_names = ("Follow-up", "Repair", "Task") if kind == "ticket_reply" else ("Task",)
+        p_task = _read_prompt_section(run_dir, sec_names, max_chars=1200, keep_newlines=True)
+        g_full = _clean_full_prose(p_task or m_sum, cwd=cwd, max_chars=1050)
+        o_full = _extract_codex_full_prose(resp, cwd=cwd)
+        return (g_full or fallback_goal), (o_full or fallback_outcome)
+
+    if kind == "fast_path_gate":
+        checks = summary.get("checks") or []
+        g_lines = [f"• {c.get('name')}: {'通过' if c.get('passed') else '未通过'} ({c.get('duration_seconds', 0)}s)" for c in checks]
+        g_full = "确定性硬核验项目:\n" + "\n".join(g_lines) if g_lines else fallback_goal
+        if summary.get("passed"):
+            o_full = f"全部 {len(checks)} 项定量与红线检验均零误差通过，放行进入下游环节。"
+        else:
+            fail_details: List[str] = []
+            for c in checks:
+                if not c.get("passed"):
+                    tail_lines = [ln.strip() for ln in str(c.get("output_tail") or "").splitlines() if ln.strip()]
+                    key_tail = "\n".join(tail_lines[-5:])
+                    fail_details.append(f"[{c.get('name')}] 未通过:\n{_relativize_text_paths(key_tail, cwd)}")
+            o_full = "\n\n".join(fail_details) or fallback_outcome
+        return g_full, o_full
+
+    if kind == "blind_review":
+        rev_q = _read_prompt_section(run_dir, ("Review Question",), max_chars=1000, keep_newlines=True)
+        g_full = _clean_full_prose(rev_q or m_sum, cwd=cwd, max_chars=950)
+        verdict = str(structured.get("verdict") or summary.get("verdict") or "").upper()
+        rev_sum = _clean_full_prose(str(structured.get("summary") or ""), cwd=cwd, max_chars=650)
+        findings = [fd for fd in (structured.get("findings") or []) if isinstance(fd, dict)]
+        o_parts: List[str] = []
+        if rev_sum:
+            o_parts.append(f"[{verdict}] {rev_sum}" if verdict else rev_sum)
+        for idx, fd in enumerate(findings[:5], 1):
+            sev = str(fd.get("severity") or "info").upper()
+            loc = _relativize_text_paths(str(fd.get("location") or ""), cwd)
+            iss = _clean_full_prose(str(fd.get("issue") or ""), cwd=cwd, max_chars=260)
+            fix = _clean_full_prose(str(fd.get("suggested_fix") or ""), cwd=cwd, max_chars=200)
+            o_parts.append(f"{idx}. [{sev}] {loc}: {iss}" + (f"\n   ↳ 修正建议: {fix}" if fix else ""))
+        if len(findings) > 5:
+            o_parts.append(f"…另有 {len(findings) - 5} 项细节意见（点击节点抽屉可看全量记录）")
+        o_full = "\n".join(o_parts) or _clean_full_prose(resp, cwd=cwd, max_chars=1200)
+        return (g_full or fallback_goal), (o_full or fallback_outcome)
+
+    return fallback_goal, fallback_outcome
 
 
 def _count_all_codex_commands(run_dir: Path, cwd: str = "") -> List[str]:
@@ -2753,6 +2930,13 @@ def _compact_node(
     run_dir_path = Path(summary.get("spill_dir") or str(spill_root / nid))
     substeps = _extract_node_substeps(summary_clean, run_dir_path)
     goal_line, outcome_line = _extract_goal_and_outcome(summary_clean, run_dir_path, cwd=node_cwd)
+    goal_full, outcome_full = _extract_full_content_and_conclusion(
+        summary_clean,
+        run_dir_path,
+        cwd=node_cwd,
+        fallback_goal=goal_line,
+        fallback_outcome=outcome_line,
+    )
     side_tools = _build_side_tools(summary_clean, run_dir_path, skills_used, cwd=node_cwd)
     raw_parents = list(summary.get("parent_ids") or [])
     if summary.get("parent_ticket_id") and summary["parent_ticket_id"] not in raw_parents:
@@ -2765,6 +2949,8 @@ def _compact_node(
         "status": status,
         "goal_line": goal_line,
         "outcome_line": outcome_line,
+        "goal_full": goal_full,
+        "outcome_full": outcome_full,
         "side_tools": side_tools,
         "aitp_skills": skills_used,
         "aitp_phase": phase_used,
@@ -2915,6 +3101,13 @@ def _load_nodes_from_root(
             "allowed_paths": act.get("allowed_paths") or [],
         }
         act_goal, act_outcome = _extract_goal_and_outcome(act_summary_stub, spill_root / aid, cwd=act_cwd)
+        act_goal_full, act_outcome_full = _extract_full_content_and_conclusion(
+            act_summary_stub,
+            spill_root / aid,
+            cwd=act_cwd,
+            fallback_goal=act_goal,
+            fallback_outcome=act_outcome,
+        )
         act_side_tools = _build_side_tools(act_summary_stub, spill_root / aid, skills_used, cwd=act_cwd)
         nodes_by_id[aid] = {
             "id": aid,
@@ -2928,6 +3121,8 @@ def _load_nodes_from_root(
             "is_active": True,
             "goal_line": act_goal,
             "outcome_line": act_outcome,
+            "goal_full": act_goal_full,
+            "outcome_full": act_outcome_full,
             "side_tools": act_side_tools,
             "aitp_skills": skills_used,
             "aitp_phase": phase_used,
