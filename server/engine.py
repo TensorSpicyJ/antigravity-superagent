@@ -4369,6 +4369,20 @@ def _build_mandate_logic_tree(mandate: Dict[str, Any]) -> Dict[str, Any]:
                     )
                 ):
                     p = prev_id
+                elif (
+                    root_id is None
+                    and prev_id
+                    and prev_node
+                    and len(children_map.get(prev_id, [])) == 0
+                    and prev_node.get("kind") in ("fast_path_gate", "blind_review")
+                ):
+                    # Rootless multi-round Mandate (no M-xx node): chain sequential follow-up round under prior gate
+                    prev_fin = _parse_iso_epoch(prev_node.get("finished_at") or prev_node.get("started_at") or "")
+                    cur_st = _parse_iso_epoch(n.get("started_at") or n.get("finished_at") or "")
+                    if prev_fin is None or cur_st is None or cur_st >= (prev_fin - 1.0):
+                        p = prev_id
+                    else:
+                        p = None
                 else:
                     p = root_id if root_id in nodes_by_id else None
             p_node = nodes_by_id.get(p) if p else None
@@ -4465,6 +4479,16 @@ def _build_mandate_logic_tree(mandate: Dict[str, Any]) -> Dict[str, Any]:
         if th_now:
             latest_node_for_thread[str(th_now)] = nid
 
+    def _is_tree_ancestor(anc_id: str, desc_id: str) -> bool:
+        cur = parent_of.get(desc_id)
+        visited: set[str] = set()
+        while cur and cur not in visited:
+            if cur == anc_id:
+                return True
+            visited.add(cur)
+            cur = parent_of.get(cur)
+        return False
+
     # Second pass: integration merge nodes attach after all work/verify leaf branches are complete
     for n in int_nodes:
         nid = n["id"]
@@ -4476,9 +4500,16 @@ def _build_mandate_logic_tree(mandate: Dict[str, Any]) -> Dict[str, Any]:
             and nodes_by_id[sid].get("kind") != "integration"
             and len(children_map.get(sid, [])) == 0
         ]
-        merged = list(dict.fromkeys(valid_exp + leaves)) if len(leaves) > 1 else (
+        raw_merged = list(dict.fromkeys(valid_exp + leaves)) if len(leaves) > 1 else (
             valid_exp or leaves or ([root_id] if root_id in nodes_by_id else [])
         )
+        # Transitive reduction: drop any upstream ancestor that already flows into a downstream node in raw_merged
+        # so merge wires connect ONLY from true branch tips and never slice diagonally through intermediate blocks!
+        merged = [
+            cand
+            for cand in raw_merged
+            if not any(other != cand and _is_tree_ancestor(cand, other) for other in raw_merged)
+        ] or raw_merged
         # When converging multiple parallel branches, place under root_id as the final closing child
         # so all parallel branches render cleanly above the final convergence node.
         if len(merged) > 1 and root_id and root_id in nodes_by_id:
@@ -4627,6 +4658,20 @@ def _build_mandate_logic_tree(mandate: Dict[str, Any]) -> Dict[str, Any]:
         if nid not in row_of or len(mparents) > 1:
             valid_rows = [row_of[mp] for mp in mparents if mp in row_of]
             row_of[nid] = round(sum(valid_rows) / len(valid_rows), 2) if valid_rows else 0.0
+
+    # Enforce strict per-depth-level horizontal separation (min delta_row >= 1.0 at identical col)
+    by_col: Dict[int, List[str]] = {}
+    for nid, c_val in col_of.items():
+        by_col.setdefault(c_val, []).append(nid)
+    for c_nodes in by_col.values():
+        if len(c_nodes) <= 1:
+            continue
+        c_nodes.sort(key=lambda x: (row_of.get(x, 0.0), x))
+        for idx in range(1, len(c_nodes)):
+            prev_r = row_of.get(c_nodes[idx - 1], 0.0)
+            cur_r = row_of.get(c_nodes[idx], 0.0)
+            if cur_r - prev_r < 1.0:
+                row_of[c_nodes[idx]] = round(prev_r + 1.0, 2)
 
     dag_nodes = []
     dag_edges = []

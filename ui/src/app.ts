@@ -494,7 +494,7 @@ const state: {
   },
 };
 
-const app = new App({ name: '反重力 Superagent', version: '1.2.0' }, {});
+const app = new App({ name: '反重力 Superagent', version: '1.2.1' }, {});
 const nodeLookup = new Map<string, SuperagentNode>();
 const sideToolLookup = new Map<string, { node: SuperagentNode; tool: SideToolBlock }>();
 
@@ -1026,30 +1026,49 @@ function renderVerticalTimeTreeCanvas(snap: BoardSnapshot, currentTopic: string)
   const sideBlockH = 19;
   const sideGapY = 3;
   const unitW = state.showSideTools ? blockW + sideWireW + sideBlockW : blockW;
-  const laneGapX = state.showSideTools ? 360 : 258;
-  const baseLevelStepY = 140;
+  const laneGapX = state.showSideTools ? 376 : 268;
+  const baseLevelStepY = 148;
+  const subloopStepBonusY = 38;
+  const interLoopGapY = 48;
 
   const maxBranches = Math.max(
     1,
     ...orderedMandates.map((m) => Math.ceil((m.dag?.max_row || 0) + 1)),
   );
-  const stageW = railW + maxBranches * laneGapX + 18;
+  const stageW = Math.max(540, railW + maxBranches * laneGapX + 28);
+  const availContentW = stageW - railW - 28;
 
-  let cursorY = 14;
+  let cursorY = 16;
+  const zoneBgItems: string[] = [];
   const svgPaths: string[] = [];
   const htmlItems: string[] = [];
 
-  let prevExitPoint: { x: number; y: number } | null = null;
+  let prevLoopAnchor: { x: number; zoneBottomY: number } | null = null;
 
-  orderedMandates.forEach((m) => {
+  orderedMandates.forEach((m, loopIdx) => {
     const dag = m.dag;
     if (!dag || dag.nodes.length === 0) return;
 
     const nodesById = new Map<string, SuperagentNode>(m.nodes.map((n) => [n.id, n]));
     const taskBranches = Math.ceil((dag.max_row || 0) + 1);
-    const xCenterShift = ((maxBranches - taskBranches) * laneGapX) / 2;
+    const taskContentW = (taskBranches - 1) * laneGapX + unitW;
+    const xCenterShift = Math.max(0, Math.round((availContentW - taskContentW) / 2));
 
-    // Task header band (supports BOTH AITP scientific research lines AND non-research multi-agent project tracks)
+    const zoneTopY = cursorY;
+    const zoneLeftX = railW + 6;
+    const zoneW = stageW - railW - 14;
+
+    // Inter-loop separator wire & label in the dedicated 48px gap between consecutive Loop Zones
+    if (prevLoopAnchor) {
+      const gapMidY = Math.round((prevLoopAnchor.zoneBottomY + zoneTopY) / 2);
+      const cxStage = Math.round(zoneLeftX + zoneW / 2);
+      svgPaths.push(`
+        <path d="M ${prevLoopAnchor.x} ${prevLoopAnchor.zoneBottomY} C ${prevLoopAnchor.x} ${gapMidY}, ${cxStage} ${gapMidY}, ${cxStage} ${zoneTopY}" fill="none" stroke="rgba(148,163,184,0.28)" stroke-width="1.5" stroke-dasharray="5 4" />
+        <polygon points="${cxStage},${zoneTopY} ${cxStage - 3.6},${zoneTopY - 6} ${cxStage + 3.6},${zoneTopY - 6}" fill="rgba(148,163,184,0.45)" />
+      `);
+    }
+
+    // Task header band (strict single-row 32px height inside top of Loop Zone — never wraps onto blocks!)
     const shortTopic = shortTopicOf(m.research_line || m.topic_label, m.cwd);
     const isTaskWorking = m.nodes.some((n) => n.status === 'working');
     const isAmbig = Boolean(m.research_line_ambiguous || m.track_kind === 'ambiguous' || shortTopic.startsWith('❓'));
@@ -1067,12 +1086,14 @@ function renderVerticalTimeTreeCanvas(snap: BoardSnapshot, currentTopic: string)
       ...snap.mandates.filter((om) => om.track_kind === 'project').map((om) => shortTopicOf(om.research_line || om.topic_label, om.cwd)),
       ...(isProj ? [shortTopic] : []),
     ])];
-    const kindPrefixLabel = isAmbig ? '归属:' : isProj ? '🛠️ 工程任务:' : isSysTest ? '归属:' : '🔬 研究线:';
+    const kindPrefixLabel = isAmbig ? '归属:' : isProj ? '🛠️ 工程:' : isSysTest ? '归属:' : '🔬 研究线:';
+    const bandTopY = zoneTopY + 10;
 
     htmlItems.push(`
-      <div class="task-band ${isAmbig ? 'task-band-ambig' : ''} ${isProj ? 'task-band-proj' : ''}" style="top:${cursorY}px;${isTaskWorking ? 'border-color:var(--gemini);background:rgba(56,189,248,0.09);color:var(--text-primary)' : ''}">
-        <span style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-          ${isTaskWorking ? '<span style="color:var(--gemini);font-weight:700">🟢 实时运行 · </span>' : ''}
+      <div class="task-band ${isAmbig ? 'task-band-ambig' : ''} ${isProj ? 'task-band-proj' : ''}" style="left:${zoneLeftX + 10}px;width:${zoneW - 20}px;right:auto;top:${bandTopY}px;${isTaskWorking ? 'border-color:var(--gemini);background:rgba(56,189,248,0.09);color:var(--text-primary)' : ''}">
+        <span class="task-band-left">
+          <span class="loop-seq-chip">Loop ${loopIdx + 1}</span>
+          ${isTaskWorking ? '<span style="color:var(--gemini);font-weight:700">🟢 运行中 ·</span>' : ''}
           <strong>${escapeHtml(m.mandate_id)}</strong>
           <span>· ${kindPrefixLabel}</span>
           <select
@@ -1102,13 +1123,13 @@ function renderVerticalTimeTreeCanvas(snap: BoardSnapshot, currentTopic: string)
               <option value="system_test::🧪 系统测试样例" ${isSysTest ? 'selected' : ''}>🧪 系统测试样例</option>
             </optgroup>
           </select>
-          ${isAmbig ? '<span class="ambig-hint">← 请选择研究线或工程任务</span>' : ''}
+          ${isAmbig ? '<span class="ambig-hint">← 请确认</span>' : ''}
           ${tierBadge ? `<span class="tier-chip tier-${escapeHtml(tierCls)}">${escapeHtml(tierBadge)}</span>` : ''}
         </span>
-        <span>${m.nodes.length} 节点 · ${m.total_duration_seconds}s</span>
+        <span class="task-band-right">${m.nodes.length} 节点 · ${Math.round(m.total_duration_seconds)}s</span>
       </div>
     `);
-    cursorY += 35;
+    cursorY = bandTopY + 32 + 16;
 
     // Compute vertical Y positions per DAG depth level (adding room when a level has a sub-loop closure pill)
     const maxLevel = dag.max_col;
@@ -1117,12 +1138,12 @@ function renderVerticalTimeTreeCanvas(snap: BoardSnapshot, currentTopic: string)
       levelY[lvl] = cursorY;
       const atLvl = dag.nodes.filter((dn) => dn.col === lvl);
       const hasSubloopNote = atLvl.some((dn) => Boolean(nodesById.get(dn.id)?.subloop_note));
-      cursorY += baseLevelStepY + (hasSubloopNote ? 28 : 0);
+      cursorY += baseLevelStepY + (hasSubloopNote ? subloopStepBonusY : 0);
     }
 
     const posMap = new Map<
       string,
-      { cx: number; topY: number; bottomY: number; wireBottomY: number; leftX: number }
+      { cx: number; topY: number; bottomY: number; wireBottomY: number; leftX: number; rightX: number }
     >();
 
     const renderedTickLevels = new Set<number>();
@@ -1130,7 +1151,7 @@ function renderVerticalTimeTreeCanvas(snap: BoardSnapshot, currentTopic: string)
       const fullNode = nodesById.get(dn.id);
       if (!fullNode) continue;
 
-      const leftX = Math.round(railW + 10 + xCenterShift + dn.row * laneGapX);
+      const leftX = Math.round(railW + 14 + xCenterShift + dn.row * laneGapX);
       const topY = levelY[dn.col];
       const cx = leftX + blockW / 2;
       let wireBottomY = topY + blockH;
@@ -1273,20 +1294,12 @@ function renderVerticalTimeTreeCanvas(snap: BoardSnapshot, currentTopic: string)
         bottomY: topY + blockH,
         wireBottomY,
         leftX,
+        rightX: leftX + unitW,
       });
     }
 
-    // Inter-task timeline continuation wire from previous Mandate's Loop Summary Card to this Mandate's root
-    const firstRoot = dag.nodes.find((d) => d.col === 0);
-    if (prevExitPoint && firstRoot && posMap.has(firstRoot.id)) {
-      const dst = posMap.get(firstRoot.id)!;
-      const midY = (prevExitPoint.y + dst.topY) / 2;
-      svgPaths.push(
-        `<path d="M ${prevExitPoint.x} ${prevExitPoint.y} C ${prevExitPoint.x} ${midY}, ${dst.cx} ${midY}, ${dst.cx} ${dst.topY}" fill="none" stroke="rgba(255,255,255,0.14)" stroke-width="1.3" stroke-dasharray="4 4" />`,
-      );
-    }
-
-    // Intra-task causal Fork / Gate / Repair / Merge wires
+    // Intra-task causal Fork / Gate / Repair / Merge wires (orthogonal swimlane corridor on multi-level spans!)
+    const allPlacedBoxes = [...posMap.entries()];
     for (const edge of dag.edges) {
       const src = posMap.get(edge.from);
       const dst = posMap.get(edge.to);
@@ -1296,8 +1309,34 @@ function renderVerticalTimeTreeCanvas(snap: BoardSnapshot, currentTopic: string)
       const y1 = src.wireBottomY;
       const x2 = dst.cx;
       const y2 = dst.topY;
-      const dy = Math.max(16, (y2 - y1) * 0.52);
-      const d = `M ${x1} ${y1} C ${x1} ${y1 + dy}, ${x2} ${y2 - dy}, ${x2} ${y2}`;
+      const spanY = y2 - y1;
+      let d = '';
+
+      if (Math.abs(x1 - x2) > 8 && spanY > baseLevelStepY * 1.15) {
+        // Multi-level cross-branch wire: drop straight down source branch's empty lane first, then curve in the final corridor above dst
+        const turnY = Math.max(y1 + 14, y2 - 34);
+        d = `M ${x1} ${y1} L ${x1} ${turnY} C ${x1} ${y2 - 12}, ${x2} ${y2 - 20}, ${x2} ${y2}`;
+      } else if (Math.abs(x1 - x2) <= 8 && spanY > baseLevelStepY * 1.15) {
+        // Same-lane multi-level wire: check if any intermediate block sits directly in the vertical path
+        const blocker = allPlacedBoxes.find(
+          ([bid, box]) =>
+            bid !== edge.from &&
+            bid !== edge.to &&
+            box.topY > y1 + 4 &&
+            box.bottomY < y2 - 4 &&
+            x1 >= box.leftX - 8 &&
+            x1 <= box.leftX + blockW + 8,
+        );
+        if (blocker) {
+          const detourX = Math.max(zoneLeftX + 8, blocker[1].leftX - 14);
+          d = `M ${x1} ${y1} C ${x1} ${y1 + 18}, ${detourX} ${y1 + 18}, ${detourX} ${y1 + 36} L ${detourX} ${y2 - 34} C ${detourX} ${y2 - 16}, ${x2} ${y2 - 18}, ${x2} ${y2}`;
+        } else {
+          d = `M ${x1} ${y1} L ${x2} ${y2}`;
+        }
+      } else {
+        const dy = Math.max(16, spanY * 0.52);
+        d = `M ${x1} ${y1} C ${x1} ${y1 + dy}, ${x2} ${y2 - dy}, ${x2} ${y2}`;
+      }
 
       const isFork = Math.abs(x1 - x2) > 4 && edge.kind === 'dispatch';
       const cls = [
@@ -1324,21 +1363,31 @@ function renderVerticalTimeTreeCanvas(snap: BoardSnapshot, currentTopic: string)
       `);
     }
 
-    // 4) Loop Closure & Deliverable Outcome Summary Card at the bottom of each Mandate
+    // 4) Loop Closure & Deliverable Outcome Summary Card (strictly fixed height, single-line basename pills, zero overflow!)
     const lastNode = dag.nodes.reduce((best, cur) => (cur.col >= best.col ? cur : best), dag.nodes[0]);
     const lastPos = lastNode ? posMap.get(lastNode.id) : null;
     const ls = m.loop_summary;
+    const showLoopCard = Boolean(ls && lastPos && (dag.nodes.length > 1 || ls.is_closed));
+    let zoneBottomY = cursorY;
 
-    if (ls && lastPos) {
-      const cardY = cursorY - 6;
+    if (showLoopCard && ls && lastPos) {
+      const cardY = cursorY - 10;
       const cardW = Math.min(
-        stageW - railW - 22,
-        Math.max(unitW, taskBranches * laneGapX - 18),
+        zoneW - 20,
+        Math.max(unitW, 430, taskContentW),
       );
-      const cardLeftX = Math.round(railW + 10 + xCenterShift);
-      const cardCenterX = Math.min(cardLeftX + cardW - 18, Math.max(cardLeftX + 18, lastPos.cx));
-      const hasFiles = ls.deliverables && ls.deliverables.length > 0;
-      const cardH = hasFiles ? 96 : 72;
+      const cardLeftX = Math.max(
+        zoneLeftX + 10,
+        Math.round(zoneLeftX + (zoneW - cardW) / 2),
+      );
+      const cardCenterX = Math.min(cardLeftX + cardW - 20, Math.max(cardLeftX + 20, lastPos.cx));
+      const filesAll = ls.deliverables || [];
+      const hasFiles = filesAll.length > 0;
+      const cardH = hasFiles ? 104 : 78;
+      const shownTags = (ls.loops_completed || []).slice(0, 3);
+      const extraTagCnt = Math.max(0, (ls.loops_completed || []).length - shownTags.length);
+      const shownFiles = filesAll.slice(0, 3);
+      const extraFileCnt = Math.max(0, filesAll.length - shownFiles.length);
 
       svgPaths.push(`
         <line x1="${lastPos.cx}" y1="${lastPos.wireBottomY}" x2="${cardCenterX}" y2="${cardY}" stroke="rgba(52,211,153,0.5)" stroke-width="1.7" />
@@ -1348,38 +1397,49 @@ function renderVerticalTimeTreeCanvas(snap: BoardSnapshot, currentTopic: string)
       htmlItems.push(`
         <div
           class="loop-summary-card ls-${escapeHtml(ls.status)}"
-          style="left:${cardLeftX}px;top:${cardY}px;width:${cardW}px;min-height:${cardH}px"
-          data-hover-tip="${escapeHtml(`${ls.title}\n\n${ls.conclusion}${hasFiles ? `\n\n产出文件: ${ls.deliverables.join(', ')}` : ''}`)}"
+          style="left:${cardLeftX}px;top:${cardY}px;width:${cardW}px;height:${cardH}px"
+          data-hover-tip="${escapeHtml(`${ls.title}\n${(ls.loops_completed || []).join(' · ')}\n\n${ls.conclusion}${hasFiles ? `\n\n产出文件 (${filesAll.length}):\n• ${filesAll.join('\n• ')}` : ''}`)}"
         >
           <div class="loop-head">
             <span class="loop-title">${escapeHtml(ls.title)}</span>
             <div class="loop-tags">
-              ${(ls.loops_completed || []).map((tg) => `<span class="loop-tag">${escapeHtml(tg)}</span>`).join('')}
+              ${shownTags.map((tg) => `<span class="loop-tag">${escapeHtml(tg)}</span>`).join('')}
+              ${extraTagCnt > 0 ? `<span class="loop-tag">+${extraTagCnt}</span>` : ''}
             </div>
           </div>
           <div class="loop-conclusion">${escapeHtml(ls.conclusion)}</div>
           ${
             hasFiles
               ? `<div class="loop-deliverables">
-                  <span>📦 成果产出:</span>
-                  ${ls.deliverables
+                  <span style="flex-shrink:0">📦 产出:</span>
+                  ${shownFiles
                     .map(
                       (f) =>
-                        `<span class="file-pill" data-open-file="${escapeHtml(f)}" data-file-cwd="${escapeHtml(m.cwd)}">📄 ${escapeHtml(f)}</span>`,
+                        `<span class="file-pill loop-file-pill" title="${escapeHtml(f)}" data-open-file="${escapeHtml(f)}" data-file-cwd="${escapeHtml(m.cwd)}">📄 ${escapeHtml(basenameOf(f) || f)}</span>`,
                     )
                     .join('')}
+                  ${extraFileCnt > 0 ? `<span class="status-chip" style="flex-shrink:0">+${extraFileCnt} 项</span>` : ''}
                 </div>`
               : ''
           }
         </div>
       `);
 
-      prevExitPoint = { x: cardCenterX, y: cardY + cardH + 4 };
-      cursorY = cardY + cardH + 24;
+      zoneBottomY = cardY + cardH + 14;
+      prevLoopAnchor = { x: cardCenterX, zoneBottomY };
     } else if (lastPos) {
-      prevExitPoint = { x: lastPos.cx, y: lastPos.wireBottomY };
-      cursorY += 16;
+      zoneBottomY = lastPos.wireBottomY + 16;
+      prevLoopAnchor = { x: lastPos.cx, zoneBottomY };
     }
+
+    zoneBgItems.push(`
+      <div
+        class="loop-zone ${isTaskWorking ? 'loop-zone-working' : ''} ${isProj ? 'loop-zone-proj' : ''}"
+        style="left:${zoneLeftX}px;top:${zoneTopY}px;width:${zoneW}px;height:${zoneBottomY - zoneTopY}px"
+      ></div>
+    `);
+
+    cursorY = zoneBottomY + interLoopGapY;
   });
 
   const stageH = Math.max(480, cursorY + 18);
@@ -1396,6 +1456,7 @@ function renderVerticalTimeTreeCanvas(snap: BoardSnapshot, currentTopic: string)
   return `
     <div class="graph-viewport" id="graph-viewport">
       <div class="graph-stage" id="graph-stage" style="width:${stageW}px;height:${stageH}px;transform:${tf}">
+        ${zoneBgItems.join('')}
         <svg class="graph-svg-layer" width="${stageW}" height="${stageH}" viewBox="0 0 ${stageW} ${stageH}">
           ${svgPaths.join('')}
         </svg>

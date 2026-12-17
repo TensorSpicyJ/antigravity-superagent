@@ -51,7 +51,7 @@ def _ensure_fresh_engine() -> None:
 
 SERVER_INFO = {
     "name": "codex-superagent",
-    "version": "1.2.0",
+    "version": "1.2.1",
 }
 
 SUPPORTED_PROTOCOL_VERSIONS = (

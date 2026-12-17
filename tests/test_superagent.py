@@ -668,6 +668,52 @@ class TestAntigravitySuperagent(unittest.TestCase):
             for node in app_mandate["nodes"]:
                 self.assertEqual(node["aitp_skills"], [])
 
+    def test_multi_loop_dag_transitive_merge_reduction_and_zero_box_overlap(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            spill = Path(td) / "runs"
+            os.environ["SUPERAGENT_REGISTRY_PATH"] = str(Path(td) / "roots_registry.json")
+            engine.DEFAULT_REGISTRY_PATH = os.environ["SUPERAGENT_REGISTRY_PATH"]
+
+            # Loop 1: Deep multi-branch tree where INT redundantly lists upstream ancestors in parent_ids
+            engine.record_agent_step(step_id="M-L1", kind="mandate", mandate_id="M-L1", summary_text="Root", cwd=td, spill_root=str(spill))
+            engine.record_agent_step(step_id="T-A1", kind="gemini_ticket", mandate_id="M-L1", parent_ticket_id="M-L1", summary_text="A1", cwd=td, spill_root=str(spill))
+            engine.record_agent_step(step_id="T-A2", kind="gemini_ticket", mandate_id="M-L1", parent_ticket_id="T-A1", summary_text="A2", cwd=td, spill_root=str(spill))
+            engine.record_agent_step(step_id="T-B1", kind="gemini_ticket", mandate_id="M-L1", parent_ticket_id="M-L1", summary_text="B1", cwd=td, spill_root=str(spill))
+            engine.fast_path_gate(checks=[{"name": "ok", "command": "python3 -c 'print(1)'"}], cwd=td, mandate_id="M-L1", parent_ticket_id="T-B1", gate_id="FP-B1", spill_root=str(spill))
+            engine.record_agent_step(
+                step_id="INT-L1",
+                kind="integration",
+                mandate_id="M-L1",
+                parent_ids=["T-A1", "T-A2", "T-B1", "FP-B1"],
+                summary_text="Converge without redundant ancestor bypass wires",
+                cwd=td,
+                spill_root=str(spill),
+            )
+
+            # Loop 2: Rootless sequential rounds (no M-L2 mandate node) -> must chain sequentially, not pile at col=0
+            engine.fast_path_gate(checks=[{"name": "r1", "command": "python3 -c 'print(1)'"}], cwd=td, mandate_id="M-L2", gate_id="FP-R1", spill_root=str(spill))
+            engine.record_agent_step(step_id="T-R2", kind="gemini_ticket", mandate_id="M-L2", summary_text="Round 2", cwd=td, spill_root=str(spill))
+            engine.fast_path_gate(checks=[{"name": "r2", "command": "python3 -c 'print(2)'"}], cwd=td, mandate_id="M-L2", parent_ticket_id="T-R2", gate_id="FP-R2", spill_root=str(spill))
+
+            snap = engine.get_board_snapshot(spill_root=str(spill))
+            by_mid = {m["mandate_id"]: m for m in snap["mandates"]}
+
+            # Verify transitive reduction dropped upstream ancestors T-A1 and T-B1 from INT-L1 merge edges
+            l1_merge_sources = {e["from"] for e in by_mid["M-L1"]["dag"]["edges"] if e["to"] == "INT-L1"}
+            self.assertEqual(l1_merge_sources, {"T-A2", "FP-B1"})
+
+            # Verify rootless rounds in M-L2 chained sequentially (col 0 -> 1 -> 2)
+            l2_cols = {n["id"]: n["col"] for n in by_mid["M-L2"]["dag"]["nodes"]}
+            self.assertEqual(l2_cols, {"FP-R1": 0, "T-R2": 1, "FP-R2": 2})
+
+            # Verify strict horizontal separation >= 1.0 between any two nodes sharing a depth column
+            for m in snap["mandates"]:
+                dnodes = m["dag"]["nodes"]
+                for i in range(len(dnodes)):
+                    for j in range(i + 1, len(dnodes)):
+                        if dnodes[i]["col"] == dnodes[j]["col"]:
+                            self.assertGreaterEqual(abs(dnodes[i]["row"] - dnodes[j]["row"]), 1.0)
+
 
 if __name__ == "__main__":
     unittest.main()
