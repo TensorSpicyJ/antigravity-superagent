@@ -51,7 +51,7 @@ def _ensure_fresh_engine() -> None:
 
 SERVER_INFO = {
     "name": "codex-superagent",
-    "version": "1.2.1",
+    "version": "1.3.0",
 }
 
 SUPPORTED_PROTOCOL_VERSIONS = (
@@ -127,7 +127,10 @@ TOOLS: List[Dict[str, Any]] = [
                     "default": "gemini_ticket",
                 },
                 "mandate_id": {"type": "string", "default": "M-00"},
-                "mandate_summary": {"type": "string"},
+                "mandate_summary": {
+                    "type": "string",
+                    "description": "Plain-Chinese 1-sentence objective written for the human user (zero English jargon or internal IDs).",
+                },
                 "parent_ticket_id": {"type": "string"},
                 "parent_ids": {
                     "type": "array",
@@ -146,7 +149,21 @@ TOOLS: List[Dict[str, Any]] = [
                     "enum": ["active", "done", "blocked", "needs_human"],
                     "default": "done",
                 },
-                "summary_text": {"type": "string"},
+                "summary_text": {
+                    "type": "string",
+                    "description": (
+                        "MUST be written in plain, effortless Chinese for the human user (通俗大白话：这一步做了什么、结论/结果是什么). "
+                        "NEVER write English log dumps, internal SVG/DOM/variable IDs, or robotic AI self-talk!"
+                    ),
+                },
+                "human_goal": {
+                    "type": "string",
+                    "description": "Optional crisp 1-sentence plain-Chinese explanation of what this step does (displayed directly on the Block).",
+                },
+                "human_outcome": {
+                    "type": "string",
+                    "description": "Optional crisp 1-sentence plain-Chinese takeaway/result of this step (displayed directly on the Block).",
+                },
                 "cwd": {"type": "string"},
                 "artifacts": {"type": "array", "items": {"type": "string"}},
                 "aitp_skills": {

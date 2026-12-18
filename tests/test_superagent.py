@@ -714,6 +714,72 @@ class TestAntigravitySuperagent(unittest.TestCase):
                         if dnodes[i]["col"] == dnodes[j]["col"]:
                             self.assertGreaterEqual(abs(dnodes[i]["row"] - dnodes[j]["row"]), 1.0)
 
+    def test_plain_chinese_humanizer_timestamp_safety_and_retry_gate_closure(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            spill = Path(td) / "runs"
+            os.environ["SUPERAGENT_REGISTRY_PATH"] = str(Path(td) / "roots_registry.json")
+            engine.DEFAULT_REGISTRY_PATH = os.environ["SUPERAGENT_REGISTRY_PATH"]
+
+            # 1) Mandate with internal bracket prefix -> stripped cleanly, zero robotic filler outcome_line
+            engine.record_agent_step(
+                step_id="M-TXT-01",
+                kind="mandate",
+                mandate_id="M-TXT-01",
+                loop_mode="quick_code",
+                summary_text="[超薄CuC · quick_code] Remove the three internal horizontal divider lines (c-patch_5, c-patch_10) in Fig. 1d",
+                cwd=td,
+                spill_root=str(spill),
+            )
+            # 2) Worker containing timestamp '06:58' -> must NEVER chop '06:58' at the colon!
+            engine.record_agent_step(
+                step_id="T-TXT-01",
+                kind="gemini_ticket",
+                mandate_id="M-TXT-01",
+                parent_ticket_id="M-TXT-01",
+                human_goal="嵌入 06:58 新版电镜图并删除图 1d 内部三条横线",
+                human_outcome="已同步更新 v18 Word 主稿与矢量 PDF 预览",
+                summary_text="Built Figure 1 (untouched Dec 17 06:58 Fig1ef.pptx) and synced v18 DOCX.",
+                cwd=td,
+                spill_root=str(spill),
+            )
+            # 3) Failed Fast Path followed by passing retry Fast Path on same parent -> chains sequentially & closes Loop!
+            engine.fast_path_gate(
+                checks=[{"name": "FP-1_v18_manuscript_gate", "command": "python3 -c \"raise AssertionError(\\\"Stale prose still present: '~30'\\\")\""}],
+                cwd=td,
+                mandate_id="M-TXT-01",
+                parent_ticket_id="T-TXT-01",
+                gate_id="FP-TXT-1",
+                spill_root=str(spill),
+            )
+            engine.fast_path_gate(
+                checks=[{"name": "FP-2_v18_manuscript_gate", "command": "python3 -c 'assert True'"}],
+                cwd=td,
+                mandate_id="M-TXT-01",
+                parent_ticket_id="T-TXT-01",
+                gate_id="FP-TXT-2",
+                spill_root=str(spill),
+            )
+
+            snap = engine.get_board_snapshot(spill_root=str(spill), mandate_id="M-TXT-01")
+            m = snap["mandates"][0]
+            nodes = {n["id"]: n for n in m["nodes"]}
+
+            self.assertNotIn("[超薄CuC", nodes["M-TXT-01"]["goal_line"])
+            self.assertNotIn("c-patch_5", nodes["M-TXT-01"]["goal_line"])
+            self.assertEqual(nodes["M-TXT-01"]["outcome_line"], "")
+            self.assertEqual(nodes["M-TXT-01"]["logic_tag"], "🎯 本轮目标")
+
+            self.assertIn("06:58", nodes["T-TXT-01"]["goal_line"])
+            self.assertIn("「~30」", nodes["FP-TXT-1"]["outcome_line"])
+            self.assertEqual(nodes["FP-TXT-2"]["logic_tag"], "🛡️ 重新检查")
+            self.assertIn("✓ 检查通过", nodes["FP-TXT-2"]["outcome_line"])
+
+            # Sequential retry gates must chain (branch_count == 1) and close the Loop with substantive worker summary!
+            self.assertEqual(m["branch_count"], 1)
+            self.assertTrue(m["loop_summary"]["is_closed"])
+            self.assertIn("06:58", m["loop_summary"]["conclusion"])
+            self.assertNotIn("放行下游", m["loop_summary"]["conclusion"])
+
 
 if __name__ == "__main__":
     unittest.main()

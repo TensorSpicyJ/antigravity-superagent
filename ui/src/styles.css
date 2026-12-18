@@ -573,6 +573,22 @@ button.active-toggle {
   z-index: 7;
 }
 
+.graph-block.is-latest-node {
+  border-color: rgba(56, 189, 248, 0.72);
+  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.24), 0 6px 20px rgba(0, 0, 0, 0.46);
+}
+
+.hud-focus-btn {
+  background: rgba(56, 189, 248, 0.18) !important;
+  border-color: rgba(56, 189, 248, 0.52) !important;
+  color: #bae6fd !important;
+  font-weight: 700;
+}
+
+.hud-focus-btn:hover {
+  background: rgba(56, 189, 248, 0.28) !important;
+}
+
 .graph-block.dimmed,
 .side-tool-block.dimmed,
 .subloop-pill.dimmed {
@@ -615,24 +631,32 @@ button.active-toggle {
   min-width: 0;
 }
 
-.blk-id {
-  font-family: var(--mono);
+.blk-human-role {
+  font-size: 11px;
   font-weight: 700;
-  font-size: 10.8px;
   color: var(--text-primary);
-  white-space: nowrap;
-}
-
-.blk-role-tag {
-  font-size: 9.5px;
-  font-weight: 600;
-  color: var(--text-secondary);
-  background: rgba(255, 255, 255, 0.055);
-  padding: 0.5px 4.5px;
-  border-radius: 4px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.latest-pin-chip {
+  font-size: 9.2px;
+  font-weight: 700;
+  padding: 0.5px 5px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.18);
+  color: #7dd3fc;
+  border: 1px solid rgba(56, 189, 248, 0.38);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.blk-id-muted {
+  font-family: var(--mono);
+  font-size: 9.1px;
+  color: var(--text-tertiary);
+  white-space: nowrap;
 }
 
 .blk-head-right {
@@ -733,10 +757,11 @@ button.active-toggle {
   border-color: rgba(52, 211, 153, 0.25);
 }
 
-/* 1-Sentence Work Content / Goal inside each Block */
+/* Human-Friendly Plain-Chinese Work Content inside each Block */
 .blk-goal {
-  font-size: 10.6px;
-  line-height: 1.28;
+  font-size: 11.5px;
+  line-height: 1.38;
+  font-weight: 500;
   color: var(--text-primary);
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -745,13 +770,20 @@ button.active-toggle {
   word-break: break-word;
 }
 
-/* Concise Outcome / Logic Conclusion inside Block footer (2 lines max, zero filename clutter) */
+.blk-goal.blk-goal-solo {
+  font-size: 11.8px;
+  line-height: 1.44;
+  -webkit-line-clamp: 3;
+  margin-bottom: 2px;
+}
+
+/* Concise Plain-Chinese Takeaway / Result inside Block footer */
 .blk-outcome {
-  font-size: 9.6px;
-  line-height: 1.26;
-  padding: 2.5px 5px;
-  border-radius: 4px;
-  background: rgba(0, 0, 0, 0.26);
+  font-size: 10.4px;
+  line-height: 1.32;
+  padding: 3px 6px;
+  border-radius: 5px;
+  background: rgba(0, 0, 0, 0.28);
   color: var(--text-secondary);
   display: -webkit-box;
   -webkit-line-clamp: 2;

@@ -1707,6 +1707,8 @@ def record_agent_step(
     research_line: Optional[str] = None,
     project_name: Optional[str] = None,
     track_kind: Optional[str] = None,
+    human_goal: Optional[str] = None,
+    human_outcome: Optional[str] = None,
     spill_root: str = DEFAULT_SPILL_ROOT,
 ) -> Dict[str, Any]:
     allowed_kinds = ("mandate", "gemini_ticket", "integration", "note")
@@ -1809,6 +1811,8 @@ def record_agent_step(
         "authority_violations": {"forbidden_hits": [], "out_of_scope_hits": []},
         "proposed_implication": proposed_implication or "",
         "loop_mode": loop_mode or "",
+        "human_goal": (human_goal or "").strip(),
+        "human_outcome": (human_outcome or "").strip(),
         "spill_dir": str(run_dir),
         "response_path": str(resp_path),
         "response": summary_text.strip(),
@@ -2637,7 +2641,13 @@ def _node_status(node: Dict[str, Any]) -> str:
         return "pass" if node.get("exit_code", 0) == 0 else "fail"
     if kind in ("mandate", "gemini_ticket", "integration", "note"):
         st = node.get("status", "done")
-        return "pass" if st == "done" else ("working" if st == "active" else "fail")
+        if st == "done":
+            return "pass"
+        if st == "active":
+            return "working"
+        if st == "needs_human":
+            return "pass_with_caveats"
+        return "fail"
     auth = node.get("authority_violations") or {}
     if auth.get("forbidden_hits"):
         return "authority_alert"
@@ -2660,9 +2670,132 @@ def _relativize_text_paths(text: str, cwd: str = "") -> str:
     return out
 
 
+def _strip_internal_agent_jargon(text: str, cwd: str = "") -> str:
+    """Remove agent-internal bracket tags, SVG/DOM/XML patch IDs, and long sync-disk paths."""
+    s = _relativize_text_paths(str(text or ""), cwd)
+    if not s:
+        return ""
+    # Strip leading [超薄CuC · quick_code] / [超薄CuC · gemini-4-neon (high)] / [M-P1-18] tags
+    s = re.sub(r"^\s*\[[^\]\n]{2,48}\]\s*", "", s)
+    # Collapse long /mnt/<drive>/.../filename.ext paths to clean basename
+    s = re.sub(r"/mnt/[a-zA-Z]/[^\s,;)）]+/([A-Za-z0-9_.\u4e00-\u9fa5-]+\.[A-Za-z0-9]{2,5})", r"\1", s)
+    # Remove internal SVG/DOM element ID lists like (c-patch_5, c-patch_10, c-patch_14) or (b-guide_3, b-guide_1...)
+    s = re.sub(r"\(\s*(?:[a-z]-?(?:patch|guide|art|node|layer|path|clip)_[A-Za-z0-9_,\s-]+)\)", "", s, flags=re.I)
+    s = re.sub(r"\boutside\s+art-[a-z0-9_-]+(?:\s+at\s+\d+\s*dpi)?", "其余区域", s, flags=re.I)
+    # Friendly phrasing for common English agent log patterns so historical & mixed logs read naturally in Chinese
+    en_zh_phrases = [
+        (r"^Remove(?:d)?\s+the\s+three\s+internal\s+horizontal\s+(?:straight|divider)\s+lines\s*", "去掉内部三条水平分割线 "),
+        (r"^Remove(?:d)?\s+", "移除 "),
+        (r"^Fine-tune(?:d)?\s+", "微调 "),
+        (r"^Center(?:ed)?\s+", "居中对齐 "),
+        (r"^Double(?:d)?\s+stroke-width\s*(?:\([^)]*\))?\s*of\s+", "加粗 "),
+        (r"^Diagnose\s+why\s+", "排查原因：为何 "),
+        (r"^Analyze\s+the\s+apparent\s+", "分析 "),
+        (r"^Analyze\s+", "分析 "),
+        (r"^Drop\s+unreliable\s+", "剔除不可靠的 "),
+        (r"^Replace(?:d)?\s+", "替换 "),
+        (r"^Update(?:d)?\s+", "更新 "),
+        (r"^Embed(?:ded)?\s+new\s+", "嵌入新版 "),
+        (r"^Produce\s+(?:publication-grade\s+)?(?:revised\s+)?", "绘制生成 "),
+        (r"^Conduct\s+an\s+independent\s+zero-history\s+referee\s+audit\s+of\s+", "独立审稿核查 "),
+        (r"^Audit\s+the\s+", "独立核查 "),
+        (r"^Independently\s+verify\s+all\s+(\d+)\s+components\s+of\s+", r"独立验算全部 \1 个推导模块："),
+        (r"^Completed\s+(.+?)\s+integration\b", r"已完成 \1 全部图文总装合稿"),
+        (r"^Synced\s+(v\d+)\s+DOCX,\s*vector\s+PDF\s+preview,\s*and\s+engineering\s+archive\.?$", r"已同步生成 \1 Word 主稿、矢量 PDF 预览与工程归档"),
+        (r"Verified\s+0\s+pixel\s+diff\s*(?:其余区域)?\s*(?:at\s+\d+\s*dpi)?\s*and\s+synced\s+(v\d+)\s+DOCX,\s*vector\s+PDF\s+preview,\s*and\s+engineering\s+archive\.?", r"其余面板零像素变动，已同步生成 \1 主稿与 PDF 预览"),
+        (r"^Built\s+revised\s+(.+?)\s+as\s+SVG,\s*PDF,\s*and\s*\d+\s*dpi\s*PNG\.?$", r"已重新绘制 \1（输出矢量 PDF/SVG 与高清 PNG）"),
+        (r"^Built\s+(CuC1223_Manuscript_Revised_v\d+)\.\{?docx,pdf\}?\s*", r"已生成 \1 主稿与 PDF 预览 "),
+        (r"\bpeak-position\s+(?:dashed\s+)?guides\b", "衍射峰位蓝色虚线指示线"),
+        (r"\bseparating\s+the\s+4\s+XRR\s+panels\s+in\s+Fig\.\s*1d\b", "（Fig. 1d 四个 XRR 子图之间）"),
+    ]
+    for pat, rep in en_zh_phrases:
+        s = re.sub(pat, rep, s, flags=re.I)
+    return s.strip()
+
+
+def _split_top_level_colon(s: str, max_pos: int = 85) -> Optional[Tuple[str, str]]:
+    """Split on the first top-level ':' or '：' NOT inside parentheses and NOT part of a timestamp/ratio (06:58)."""
+    depth = 0
+    limit = min(len(s), max_pos)
+    for idx in range(limit):
+        ch = s[idx]
+        if ch in "（([":
+            depth += 1
+        elif ch in "）)]":
+            depth = max(0, depth - 1)
+        elif depth == 0 and ch in ("：", ":"):
+            if ch == ":":
+                prev_ch = s[idx - 1] if idx > 0 else ""
+                next_ch = s[idx + 1] if (idx + 1) < len(s) else ""
+                # Do NOT split timestamps like 06:58, URLs, or drive letters
+                if (prev_ch.isdigit() and next_ch.isdigit()) or next_ch == "/":
+                    continue
+            head = s[:idx].strip()
+            tail = s[idx + 1 :].strip()
+            if len(head) >= 4 and len(tail) >= 4:
+                return head, tail
+    return None
+
+
+def _humanize_check_names(checks: List[Dict[str, Any]]) -> str:
+    """Convert raw snake_case Fast-Path check IDs into effortless plain-Chinese check descriptions."""
+    if not checks:
+        return "自动核对结果与规范约束"
+    topics: List[str] = []
+    raw_all = " ".join(str(c.get("name") or "") + " " + str(c.get("command") or "") for c in checks).lower()
+    if any(k in raw_all for k in ("manuscript", "docx", "ooxml", "prose", "v13", "v14", "v15", "v16", "v17", "v18")):
+        topics.append("主稿文字")
+    if any(k in raw_all for k in ("fig", "svg", "pdf", "vector", "waterfall", "guide")):
+        topics.append("图表版式")
+    if any(k in raw_all for k in ("redline", "lock", "allowlist", "dedup")):
+        topics.append("数据红线")
+    if any(k in raw_all for k in ("unittest", "pytest", "test_")):
+        topics.append("单元测试")
+    if any(k in raw_all for k in ("hygiene", "lint", "schema")):
+        topics.append("格式与规范")
+    if any(k in raw_all for k in ("exact", "swssb", "sympy", "sanity", "limit", "bound")):
+        topics.append("公式与数值精度")
+    if topics:
+        return "核对" + "、".join(topics[:3])
+    cleaned: List[str] = []
+    for c in checks[:2]:
+        nm = str(c.get("name") or "检查项")
+        nm = re.sub(r"^(?:FP-[A-Za-z0-9_-]+|verify)[_\s-]+", "", nm, flags=re.I)
+        nm = re.sub(r"[_\s-]+gate$", "", nm, flags=re.I)
+        nm = nm.replace("_", " ").strip()
+        if nm:
+            cleaned.append(nm)
+    return "核对 " + "、".join(cleaned) if cleaned else "运行自动检查"
+
+
+def _humanize_gate_failure(failed_items: List[Dict[str, Any]], cwd: str = "") -> str:
+    """Turn raw Python AssertionError / traceback lines into plain human-readable failure reasons."""
+    if not failed_items:
+        return "✗ 检查未通过，已打回修正"
+    tail_text = "\n".join(str(it.get("output_tail") or "") for it in failed_items)
+    m_stale = re.search(r"Stale prose still present:\s*['\"]([^'\"]+)['\"]", tail_text, re.I)
+    if m_stale:
+        return f"✗ 未通过：正文仍残留旧写法「{m_stale.group(1)}」"
+    if "word/media/" in tail_text:
+        return "✗ 未通过：Word 内嵌插图尺寸或替换校验不符"
+    lines = [ln.strip() for ln in tail_text.splitlines() if ln.strip()]
+    err_ln = next(
+        (
+            ln
+            for ln in reversed(lines)
+            if any(k in ln for k in ("AssertionError:", "ValueError:", "FAIL:", "Mismatch", "Error:"))
+        ),
+        lines[-1] if lines else "",
+    )
+    err_ln = re.sub(r"^(?:AssertionError|ValueError|RuntimeError)\s*:?\s*", "", err_ln).strip()
+    if not err_ln or err_ln.startswith("((") or err_ln.startswith("('"):
+        return "✗ 自动检查发现不一致项，已打回修正"
+    return _clean_human_line(f"✗ 未通过：{err_ln}", cwd=cwd, max_len=74)
+
+
 def _clean_human_line(text: str, cwd: str = "", max_len: int = 86) -> str:
     """Convert raw markdown / LaTeX / prompt text into a crisp, readable 1-sentence summary."""
-    s = _relativize_text_paths(str(text or ""), cwd)
+    s = _strip_internal_agent_jargon(str(text or ""), cwd)
     # Replace common LaTeX tokens with readable Unicode math
     latex_repls = [
         (r"\\max\b", "max"),
@@ -2866,10 +2999,17 @@ def _extract_goal_and_outcome(summary: Dict[str, Any], run_dir: Path, cwd: str =
         if isinstance(summary.get("structured_response"), dict)
         else {}
     )
+    explicit_h_goal = str(summary.get("human_goal") or "").strip()
+    explicit_h_outcome = str(summary.get("human_outcome") or "").strip()
+    if explicit_h_goal:
+        return (
+            _clean_human_line(explicit_h_goal, cwd=cwd, max_len=96),
+            _clean_human_line(explicit_h_outcome, cwd=cwd, max_len=96) if explicit_h_outcome else "",
+        )
 
     if is_active:
         prompt_task = _read_prompt_section(run_dir, ("Task", "Review Question", "Follow-up"))
-        preview = prompt_task or str(summary.get("task_preview") or m_sum or "正在执行当前支线任务")
+        preview = prompt_task or str(summary.get("task_preview") or m_sum or "正在执行当前步骤")
         goal = _first_sentence(preview, cwd=cwd, max_len=94)
         outcome = _humanize_live_status(
             str(summary.get("live_action") or ""),
@@ -2879,106 +3019,98 @@ def _extract_goal_and_outcome(summary: Dict[str, Any], run_dir: Path, cwd: str =
         return goal, outcome
 
     if kind == "mandate":
-        goal = _first_sentence(m_sum or resp or "确立本轮任务总目标与约束红线", cwd=cwd, max_len=94)
-        if resp and resp != m_sum and len(resp) > 12:
-            # Extract constraints/scope logic if response has a second clause after colon/semicolon
-            if "：" in resp:
-                outcome = _first_sentence(resp.split("：", 1)[1], cwd=cwd, max_len=94)
+        goal = _first_sentence(m_sum or resp or "确定本轮工作目标", cwd=cwd, max_len=112)
+        outcome = ""
+        if resp and resp != m_sum and len(resp) > 16:
+            split_pair = _split_top_level_colon(resp, max_pos=95)
+            cand = ""
+            if split_pair and split_pair[0] in m_sum:
+                cand = _first_sentence(split_pair[1], cwd=cwd, max_len=90)
             elif "；" in resp:
-                outcome = _first_sentence(resp.split("；", 1)[1], cwd=cwd, max_len=94)
-            else:
-                outcome = "锁定任务边界与红线约束，向下游派发执行支线"
-        else:
-            outcome = "锁定任务边界与红线约束，向下游派发执行支线"
+                cand = _first_sentence(resp.split("；", 1)[1], cwd=cwd, max_len=90)
+            if cand and cand != goal and not cand.startswith("锁定任务边界"):
+                outcome = cand
         return goal, outcome
 
     if kind == "gemini_ticket":
-        if ("：" in resp[:90] or ":" in resp[:70]) and not m_sum:
-            sep = "：" if "：" in resp[:90] else ":"
-            head, tail = resp.split(sep, 1)
-            goal = _first_sentence(head.strip(), cwd=cwd, max_len=92)
-            outcome = _first_sentence(tail.strip(), cwd=cwd, max_len=96)
-            return goal, (outcome or goal)
-        goal = _first_sentence(m_sum or resp or "执行内容起草与论证梳理", cwd=cwd, max_len=92)
-        # Pick second sentence or proposed_implication so outcome doesn't repeat goal verbatim
+        split_pair = _split_top_level_colon(resp, max_pos=88) if not m_sum else None
+        if split_pair:
+            head, tail = split_pair
+            goal = _first_sentence(head, cwd=cwd, max_len=92)
+            outcome = _first_sentence(tail, cwd=cwd, max_len=94)
+            return goal, (outcome if outcome != goal else "")
+        goal = _first_sentence(m_sum or resp or "执行本步修改与整理", cwd=cwd, max_len=94)
         impl = str(summary.get("proposed_implication") or "").strip()
         if impl:
-            outcome = _first_sentence(impl, cwd=cwd, max_len=96)
+            outcome = _first_sentence(impl, cwd=cwd, max_len=94)
         else:
-            sents = [s.strip() for s in re.split(r"[。！？;\n]+", resp) if s.strip()]
+            sents = [
+                s.strip()
+                for s in re.split(r"(?:[。！？;\n]+|(?<![0-9A-Za-z_])\.[ \t]+)", resp)
+                if s.strip()
+            ]
             if len(sents) > 1:
-                outcome = _first_sentence("；".join(sents[1:3]), cwd=cwd, max_len=96)
-            elif sents and len(sents[0]) > 64 and (", " in sents[0] or "，" in sents[0]):
-                sep_c = "，" if "，" in sents[0] else ", "
-                parts_c = sents[0].split(sep_c, 1)
+                outcome = _first_sentence("；".join(sents[1:3]), cwd=cwd, max_len=94)
+            elif sents and len(sents[0]) > 64 and "，" in sents[0]:
+                parts_c = sents[0].split("，", 1)
                 goal = _clean_human_line(parts_c[0].strip(), cwd=cwd, max_len=92)
-                outcome = _clean_human_line(parts_c[1].strip(), cwd=cwd, max_len=96)
+                outcome = _clean_human_line(parts_c[1].strip(), cwd=cwd, max_len=94)
             else:
-                outcome = "已完成本步内容修订与交付"
+                outcome = ""
+        if outcome == goal:
+            outcome = ""
         return goal, outcome
 
     if kind in ("ticket", "ticket_reply"):
         sec_names = ("Follow-up", "Repair", "Task") if kind == "ticket_reply" else ("Task",)
         prompt_task = _read_prompt_section(run_dir, sec_names)
-        goal = _first_sentence(prompt_task or m_sum or resp or "执行数理推演与定量构建", cwd=cwd, max_len=94)
-        outcome = _extract_codex_result_content(resp, cwd=cwd, max_len=96)
+        goal = _first_sentence(prompt_task or m_sum or resp or "执行推导与代码计算", cwd=cwd, max_len=94)
+        outcome = _extract_codex_result_content(resp, cwd=cwd, max_len=94)
         if not outcome:
-            outcome = "完成推导/构建并通过沙箱自检" if summary.get("exit_code", 0) == 0 else "执行异常中断，待排查修复"
+            outcome = "✓ 计算与自检已完成" if summary.get("exit_code", 0) == 0 else "✗ 执行中断，待排查"
         return goal, outcome
 
     if kind == "fast_path_gate":
         checks = summary.get("checks") or []
-        human_names = ", ".join(str(c.get("name") or "check").replace("_", " ") for c in checks[:3])
-        goal = _clean_human_line(
-            f"定量与红线检验：{human_names}" if checks else "执行定量与红线合规检验",
-            cwd=cwd,
-            max_len=92,
-        )
+        goal = _clean_human_line(_humanize_check_names(checks), cwd=cwd, max_len=90)
         if summary.get("passed"):
-            outcome = f"全部 {len(checks)} 项硬判据通过，无越界与数值偏差，放行下游"
+            outcome = f"✓ 检查通过（{len(checks)}/{len(checks)} 项全绿）" if checks else "✓ 检查通过"
         else:
             failed_items = [c for c in checks if not c.get("passed")]
-            err_hint = ""
-            if failed_items:
-                tail = str(failed_items[0].get("output_tail") or "").strip().splitlines()
-                err_ln = next(
-                    (ln.strip() for ln in reversed(tail) if any(k in ln for k in ("Error", "FAIL", "assert", "Mismatch", "violation"))),
-                    tail[-1].strip() if tail else "",
-                )
-                err_hint = _clean_human_line(err_ln, cwd=cwd, max_len=66)
-            f_names = ", ".join(summary.get("failed_checks") or ["校验项"])
-            outcome = _clean_human_line(
-                f"拦截 {f_names}（{err_hint}）→ 触发纠偏重修" if err_hint else f"拦截 {f_names} 未达标 → 触发纠偏重修",
-                cwd=cwd,
-                max_len=96,
-            )
+            outcome = _humanize_gate_failure(failed_items, cwd=cwd)
         return goal, outcome
 
     if kind == "blind_review":
         rev_q = _read_prompt_section(run_dir, ("Review Question",))
-        goal = _first_sentence(rev_q or m_sum or "独立复核上游推导、数值结论与正文表述的一致性", cwd=cwd, max_len=94)
+        goal = _first_sentence(rev_q or m_sum or "零历史独立核查结论、数据与正文一致性", cwd=cwd, max_len=94)
         verdict = str(structured.get("verdict") or summary.get("verdict") or "").lower()
         rev_sum = str(structured.get("summary") or "").strip()
         findings = [fd for fd in (structured.get("findings") or []) if isinstance(fd, dict)]
         top_issue = str(findings[0].get("issue") or "").strip() if findings else ""
 
         if verdict in ("pass", "pass_with_caveats"):
-            prefix = "审稿放行(附注记)：" if verdict == "pass_with_caveats" else "审稿通过："
-            body = _first_sentence(rev_sum or top_issue or "核心推导与数据判据独立复核一致", cwd=cwd, max_len=82)
-            outcome = _clean_human_line(f"{prefix}{body}", cwd=cwd, max_len=96)
+            prefix = "✓ 审稿通过(附提醒)：" if verdict == "pass_with_caveats" else "✓ 审稿通过："
+            body = _first_sentence(rev_sum or top_issue or "核心结论与数据核对一致", cwd=cwd, max_len=80)
+            outcome = _clean_human_line(f"{prefix}{body}", cwd=cwd, max_len=94)
         elif verdict in ("revise", "block"):
-            body = _first_sentence(top_issue or rev_sum or f"发现 {len(findings)} 项需修正的逻辑/口径问题", cwd=cwd, max_len=80)
-            outcome = _clean_human_line(f"要求返修({len(findings)}项)：{body}", cwd=cwd, max_len=96)
+            body = _first_sentence(top_issue or rev_sum or f"发现 {len(findings)} 处需完善的问题", cwd=cwd, max_len=78)
+            outcome = _clean_human_line(f"⚠ 提出 {len(findings)} 条修改意见：{body}", cwd=cwd, max_len=96)
         else:
-            outcome = _first_sentence(rev_sum or resp or "独立审稿核验完成", cwd=cwd, max_len=94)
+            outcome = _first_sentence(rev_sum or resp or "独立审稿完成", cwd=cwd, max_len=94)
         return goal, outcome
 
     if kind == "integration":
-        goal = _first_sentence(m_sum or "汇总各支线通过的证据与修订，定稿回写核心主文档", cwd=cwd, max_len=92)
-        outcome = _first_sentence(resp or summary.get("proposed_implication") or "已完成多支线结论汇总合龙", cwd=cwd, max_len=96)
+        goal = _first_sentence(m_sum or "汇总各分支结果并写入定稿", cwd=cwd, max_len=92)
+        outcome = _first_sentence(resp or summary.get("proposed_implication") or "✓ 已完成汇总定稿", cwd=cwd, max_len=96)
         return goal, outcome
 
-    goal = _first_sentence(m_sum or resp or f"推进步骤 {kind}", cwd=cwd, max_len=92)
+    if kind == "note":
+        goal = _first_sentence(m_sum or resp or "阶段调研与记录", cwd=cwd, max_len=94)
+        sents_n = [s.strip() for s in re.split(r"[。！？;\n]+", resp) if s.strip()]
+        outcome = _first_sentence(sents_n[1], cwd=cwd, max_len=94) if len(sents_n) > 1 else ""
+        return goal, outcome
+
+    goal = _first_sentence(m_sum or resp or f"执行步骤 {kind}", cwd=cwd, max_len=92)
     outcome = _first_sentence(resp, cwd=cwd, max_len=94)
     return goal, outcome
 
@@ -4399,7 +4531,11 @@ def _build_mandate_logic_tree(mandate: Dict[str, Any]) -> Dict[str, Any]:
 
         elif kind == "fast_path_gate":
             if exp_parent:
-                p = exp_parent
+                prev_gate = latest_gate_for_ticket.get(exp_parent)
+                if prev_gate and prev_gate in nodes_by_id and nodes_by_id[prev_gate].get("status") == "fail":
+                    p = prev_gate
+                else:
+                    p = exp_parent
             else:
                 p = next(
                     (
@@ -4410,6 +4546,8 @@ def _build_mandate_logic_tree(mandate: Dict[str, Any]) -> Dict[str, Any]:
                     root_id if root_id in nodes_by_id else None,
                 )
             ek = "gate"
+            if exp_parent:
+                latest_gate_for_ticket[exp_parent] = nid
             if p:
                 latest_gate_for_ticket[p] = nid
                 p_thread = nodes_by_id[p].get("thread_id")
@@ -4537,7 +4675,7 @@ def _build_mandate_logic_tree(mandate: Dict[str, Any]) -> Dict[str, Any]:
         n["merged_from_ids"] = merge_parents_of.get(n["id"], [])
         n["edge_kind"] = edge_kind_of.get(n["id"], "dispatch")
 
-        # Build concise causal-logic tag for the Block header (instead of repeating engine/tool names!)
+        # Build plain-Chinese, human-friendly step label for the Block header (zero internal IDs!)
         ek_now = n["edge_kind"]
         lp_id = n["logical_parent_id"]
         p_node = nodes_by_id.get(lp_id) if lp_id else None
@@ -4547,26 +4685,35 @@ def _build_mandate_logic_tree(mandate: Dict[str, Any]) -> Dict[str, Any]:
             for cid in (children_map.get(lp_id, []) if lp_id else [])
             if not (nodes_by_id[cid].get("kind") == "integration" and len(merge_parents_of.get(cid, [])) > 1)
         ]
+        is_proj_node = n.get("track_kind") == "project"
         if n.get("kind") == "mandate" and lp_id is None:
-            n["logic_tag"] = "🎯 总目标立项"
+            n["logic_tag"] = "🎯 本轮目标"
         elif n.get("kind") == "integration":
             if len(merged_ids) > 1:
-                n["logic_tag"] = f"⑃ 合龙 {len(merged_ids)} 支线"
+                n["logic_tag"] = f"🏁 汇总 {len(merged_ids)} 条分支"
             else:
-                n["logic_tag"] = f"🏁 收敛 ← {lp_id}" if lp_id else "🏁 收敛定稿"
+                n["logic_tag"] = "🏁 汇总定稿"
         elif ek_now == "repair":
             if p_node and p_node.get("kind") == "blind_review":
-                n["logic_tag"] = f"⟳ 盲审返修 ← {lp_id}"
+                n["logic_tag"] = "🔧 按审稿修改"
             else:
-                n["logic_tag"] = f"⟳ 纠偏修复 ← {lp_id}" if lp_id else "⟳ 纠偏修复"
+                n["logic_tag"] = "🔧 修复问题"
         elif n.get("kind") == "fast_path_gate":
-            n["logic_tag"] = f"🛡️ 检验 ← {lp_id}" if lp_id else "🛡️ 门控检验"
+            if p_node and p_node.get("kind") == "fast_path_gate":
+                n["logic_tag"] = "🛡️ 重新检查"
+            else:
+                n["logic_tag"] = "🛡️ 自动检查"
         elif n.get("kind") == "blind_review":
-            n["logic_tag"] = f"🔍 审稿 ← {lp_id}" if lp_id else "🔍 独立审稿"
+            n["logic_tag"] = "🔍 代码审查" if is_proj_node else "🔍 独立审稿"
+        elif n.get("kind") == "note":
+            n["logic_tag"] = "📝 调研记录"
         elif len(work_siblings) > 1:
-            n["logic_tag"] = f"⑂ 并行 ← {lp_id}"
+            idx_sib = work_siblings.index(n["id"]) + 1 if n["id"] in work_siblings else 1
+            n["logic_tag"] = f"⑂ 并行分工 {idx_sib}/{len(work_siblings)}"
+        elif n.get("lane") == "codex_worker":
+            n["logic_tag"] = "⚙️ 编码实现" if is_proj_node else "🔬 推导与计算"
         else:
-            n["logic_tag"] = f"↳ 承接 ← {lp_id}" if lp_id else "↳ 推进"
+            n["logic_tag"] = "⚙️ 执行修改"
 
         # Mark explicit sub-loop closure milestones so small finished loops show clear notes on the graph
         if ek_now == "repair" and n.get("status") == "pass":
@@ -4737,7 +4884,14 @@ def _build_mandate_loop_summary(mandate: Dict[str, Any]) -> Dict[str, Any]:
     loop_tier, tier_badge = _resolve_mandate_loop_tier(nodes, str(mandate.get("loop_mode") or ""))
 
     has_working = any(n.get("status") == "working" for n in nodes)
-    has_failure = any(n.get("status") in ("fail", "block", "authority_alert") for n in nodes)
+    # Only count UNRESOLVED leaf failures (historical failed gates already superseded by a passing retry do not block closure!)
+    parent_refs = {n.get("logical_parent_id") for n in nodes if n.get("logical_parent_id")}
+    unresolved_failures = [
+        n
+        for n in nodes
+        if n.get("status") in ("fail", "block", "authority_alert") and n.get("id") not in parent_refs
+    ]
+    has_failure = len(unresolved_failures) > 0
     worker_nodes = [n for n in nodes if n.get("kind") in ("ticket", "ticket_reply", "gemini_ticket")]
     int_nodes = [n for n in nodes if n.get("kind") == "integration" and n.get("status") == "pass"]
     rev_nodes = [n for n in nodes if n.get("kind") == "blind_review"]
@@ -4751,95 +4905,101 @@ def _build_mandate_loop_summary(mandate: Dict[str, Any]) -> Dict[str, Any]:
             if rel and rel not in deliverables:
                 deliverables.append(rel)
 
-    loops_completed: List[str] = [tier_badge]
+    loops_completed: List[str] = []
     branch_cnt = int(mandate.get("branch_count") or 1)
     if branch_cnt > 1:
-        loops_completed.append(f"⑂ {branch_cnt} 支线并行")
+        loops_completed.append(f"⑂ {branch_cnt} 路并行")
     if fp_nodes:
         last_fp = fp_nodes[-1]
-        chk_n = len(last_fp.get("checks") or [])
         if last_fp.get("status") == "pass":
-            loops_completed.append(f"⚡ 0-LLM 门控通过 ({chk_n}/{chk_n})")
+            loops_completed.append("✓ 自动检查通过")
         else:
-            loops_completed.append("⚡ 0-LLM 门控拦截")
+            loops_completed.append("✗ 检查未通过")
     if rev_nodes:
         last_rev = rev_nodes[-1]
         v = str(last_rev.get("verdict") or last_rev.get("status") or "")
-        chk_items = len(last_rev.get("checked_items") or [])
         if v in ("pass", "pass_with_caveats"):
-            loops_completed.append(f"🔍 独立盲审放行 ({chk_items}项核验)")
+            loops_completed.append("✓ 独立审稿通过")
         elif repair_nodes:
-            loops_completed.append(f"⟳ 盲审返修小闭环 ({len(last_rev.get('findings') or [])}项修复)")
+            loops_completed.append("🔧 审稿意见已修完")
         else:
-            loops_completed.append(f"🔍 盲审待修订 ({v})")
+            loops_completed.append("⚠ 审稿待修改")
     elif repair_nodes:
-        loops_completed.append(f"⟳ 自修小闭环 ({len(repair_nodes)}轮)")
+        loops_completed.append("🔧 问题已修复")
 
+    # Build a meaningful human summary of what THIS loop actually achieved (never echo generic '检查通过' gate slogans!)
+    substantive_text = ""
+    if int_nodes:
+        substantive_text = str(int_nodes[-1].get("outcome_line") or int_nodes[-1].get("response_preview") or "")
+    elif has_failure:
+        bad = unresolved_failures[-1]
+        substantive_text = str(bad.get("outcome_line") or bad.get("goal_line") or "")
+    elif worker_nodes:
+        last_w = worker_nodes[-1]
+        w_goal = str(last_w.get("goal_line") or "").strip()
+        w_out = str(last_w.get("outcome_line") or "").strip()
+        if w_goal and w_out and w_out not in w_goal:
+            substantive_text = f"{w_goal}；{w_out}"
+        else:
+            substantive_text = w_out or w_goal
+    if not substantive_text:
+        last_n = nodes[-1] if nodes else {}
+        substantive_text = str(mandate.get("summary") or last_n.get("goal_line") or last_n.get("outcome_line") or "本轮步骤已执行完毕")
+
+    default_conc = _clean_human_line(substantive_text, cwd=cwd, max_len=142)
     last_n = nodes[-1] if nodes else {}
-    default_conc = _clean_human_line(
-        str(last_n.get("outcome_line") or mandate.get("summary") or "节点已执行完毕"),
-        cwd=cwd,
-        max_len=142,
-    )
 
     if has_working:
         act = next((n for n in reversed(nodes) if n.get("status") == "working"), last_n)
         conclusion = _clean_human_line(
-            f"正在执行 {act.get('id', '')} ({act.get('worker_role', '')})：{act.get('outcome_line') or act.get('goal_line') or ''}",
+            f"当前正在执行：{act.get('goal_line') or act.get('outcome_line') or ''}",
             cwd=cwd,
             max_len=135,
         )
         is_closed = False
         status = "working"
-        title = f"⏳ {mid} 实时进展 ({tier_badge})"
+        title = f"⏳ 正在进行 · {mid}"
     elif loop_tier == "milestone":
         is_proj_track = mandate.get("track_kind") == "project"
         if int_nodes:
-            loops_completed.append("✅ 成果总装完成" if is_proj_track else "✅ 主笔记收敛")
-            last_int = int_nodes[-1]
-            conclusion = _clean_human_line(
-                str(last_int.get("response_preview") or last_int.get("outcome_line") or ("多支线成果已完成总装验收" if is_proj_track else "闭环成果已收敛写入主笔记")),
-                cwd=cwd,
-                max_len=145,
-            )
-            is_closed = True
-            status = "closed"
-            title = f"🏁 {mid} 里程碑闭环小结与成果产出"
-        elif rev_nodes and rev_nodes[-1].get("status") in ("pass", "pass_with_caveats"):
+            loops_completed.append("✅ 已汇总定稿" if is_proj_track else "✅ 已写入主笔记")
             conclusion = default_conc
             is_closed = True
             status = "closed"
-            title = f"🏁 {mid} 盲审放行小结与成果产出"
+            title = f"✅ 里程碑定稿 · {mid}"
+        elif rev_nodes and rev_nodes[-1].get("status") in ("pass", "pass_with_caveats") and not has_failure:
+            conclusion = default_conc
+            is_closed = True
+            status = "closed"
+            title = f"✅ 审稿通过 · {mid}"
         else:
             conclusion = default_conc
             is_closed = False
             status = "partial"
-            title = f"📌 {mid} 里程碑推进中 (待盲审/回写)"
+            title = f"⚠️ 待继续处理 · {mid}" if has_failure else f"📌 推进中 · {mid}"
     elif loop_tier == "quick_code":
         if fp_nodes and fp_nodes[-1].get("status") == "pass" and not has_failure:
-            loops_completed.append("✅ 轻量闭环 (免盲审)")
             conclusion = default_conc
             is_closed = True
             status = "closed"
-            title = f"🏁 {mid} 代码门控小闭环完成"
+            title = f"✅ 本轮完成 · {mid}"
         else:
             conclusion = default_conc
             is_closed = False
             status = "partial"
-            title = f"↩️ {mid} 代码门控待通过/自修"
+            title = f"⚠️ 检查未过待修 · {mid}" if has_failure else f"⏳ 待检查收尾 · {mid}"
     else:
         # 2档 · 轻量探索闭环 (explore): closes cleanly right after worker ticket(s) succeed!
         if worker_nodes and not has_failure:
-            loops_completed.append("✅ 轻量收尾 (免门控/盲审)")
             conclusion = default_conc
             is_closed = True
             status = "closed"
-            title = f"🏁 {mid} 轻量探索小闭环完成"
+            title = f"✅ 本轮完成 · {mid}"
         else:
             conclusion = default_conc
             is_closed = False
             status = "partial"
-            title = f"⏳ {mid} 已立项待执行"
+            title = f"⚠️ 执行受阻 · {mid}" if has_failure else f"⏳ 待执行 · {mid}"
 
     return {
         "loop_tier": loop_tier,

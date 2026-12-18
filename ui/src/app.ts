@@ -422,6 +422,16 @@ interface BoardSnapshot {
   timeline?: SuperagentNode[];
 }
 
+interface CanvasFocusAnchor {
+  nodeKey: string;
+  nodeId: string;
+  cx: number;
+  cy: number;
+  zoneTopY: number;
+  zoneBottomY: number;
+  loopContentW: number;
+}
+
 type TabId = 'tree' | 'papers' | 'division' | 'aitp' | 'ledger';
 
 const state: {
@@ -448,6 +458,10 @@ const state: {
     panX: number;
     panY: number;
     fittedTopic: string;
+    userPanned: boolean;
+    lastFocusedNodeKey: string;
+    latestFocus: CanvasFocusAnchor | null;
+    firstFocus: CanvasFocusAnchor | null;
     stageW: number;
     stageH: number;
     isDragging: boolean;
@@ -482,6 +496,10 @@ const state: {
     panX: 10,
     panY: 8,
     fittedTopic: '',
+    userPanned: false,
+    lastFocusedNodeKey: '',
+    latestFocus: null,
+    firstFocus: null,
     stageW: 600,
     stageH: 520,
     isDragging: false,
@@ -494,7 +512,7 @@ const state: {
   },
 };
 
-const app = new App({ name: '反重力 Superagent', version: '1.2.1' }, {});
+const app = new App({ name: '反重力 Superagent', version: '1.3.0' }, {});
 const nodeLookup = new Map<string, SuperagentNode>();
 const sideToolLookup = new Map<string, { node: SuperagentNode; tool: SideToolBlock }>();
 
@@ -1018,16 +1036,33 @@ function renderVerticalTimeTreeCanvas(snap: BoardSnapshot, currentTopic: string)
     ? [...mandatesFiltered].reverse()
     : [...mandatesFiltered];
 
+  // Identify the newest / currently active focal node in this topic (mandatesFiltered[0] is always the newest Mandate)
+  const newestMandate = mandatesFiltered[0];
+  let targetLatestNodeKey = '';
+  if (newestMandate && newestMandate.nodes.length > 0) {
+    const workingNode = newestMandate.nodes.find((n) => n.status === 'working');
+    if (workingNode) {
+      targetLatestNodeKey = nodeKey(workingNode);
+    } else {
+      const sortedNewest = [...newestMandate.nodes].sort((a, b) =>
+        (a.finished_at || a.started_at || '').localeCompare(b.finished_at || b.started_at || ''),
+      );
+      targetLatestNodeKey = nodeKey(sortedNewest[sortedNewest.length - 1]);
+    }
+  }
+  state.canvas.latestFocus = null;
+  state.canvas.firstFocus = null;
+
   const railW = 58;
-  const blockW = 240;
-  const blockH = 114;
+  const blockW = 262;
+  const blockH = 122;
   const sideWireW = 12;
   const sideBlockW = 92;
   const sideBlockH = 19;
   const sideGapY = 3;
   const unitW = state.showSideTools ? blockW + sideWireW + sideBlockW : blockW;
-  const laneGapX = state.showSideTools ? 376 : 268;
-  const baseLevelStepY = 148;
+  const laneGapX = state.showSideTools ? 398 : 290;
+  const baseLevelStepY = 156;
   const subloopStepBonusY = 38;
   const interLoopGapY = 48;
 
@@ -1184,27 +1219,35 @@ function renderVerticalTimeTreeCanvas(snap: BoardSnapshot, currentTopic: string)
             : '';
 
       const goalText = fullNode.goal_line || fullNode.mandate_summary || fullNode.worker_role;
-      const outcomeText = fullNode.outcome_line || '';
+      const rawOutcomeText = (fullNode.outcome_line || '').trim();
+      const hasOutcomePrefix = /^[✓✗⚠→✦]/.test(rawOutcomeText);
+      const formattedOutcome = rawOutcomeText
+        ? hasOutcomePrefix
+          ? rawOutcomeText
+          : `→ ${rawOutcomeText}`
+        : '';
       const outCls = outcomeToneClass(fullNode);
       const effKey = normalizeEffortKey(fullNode.reasoning_effort, fullNode.kind);
       const effLabel = formatEffortBadge(fullNode.reasoning_effort, fullNode.kind);
       const mpCls = modelPillClass(fullNode.worker_model, fullNode.kind);
+      const isLatestNode = nKey === targetLatestNodeKey;
 
-      // 1) Main Process Node Block (Concrete Model + Thinking Effort + 1-sentence goal + concise outcome)
+      // 1) Main Process Node Block (Human-first Chinese step label + readable goal & takeaway)
       htmlItems.push(`
         <div
-          class="graph-block lane-${escapeHtml(fullNode.lane)} st-${escapeHtml(fullNode.status)} ${isSel ? 'selected' : ''} ${dimmed ? 'dimmed' : ''}"
+          class="graph-block lane-${escapeHtml(fullNode.lane)} st-${escapeHtml(fullNode.status)} ${isSel ? 'selected' : ''} ${isLatestNode ? 'is-latest-node' : ''} ${dimmed ? 'dimmed' : ''}"
           style="left:${leftX}px;top:${topY}px;width:${blockW}px;height:${blockH}px"
           data-node-key="${escapeHtml(nKey)}"
           data-hover-node="${escapeHtml(nKey)}"
         >
           <div class="blk-row1">
             <div class="blk-head-left">
-              <span class="blk-id">${escapeHtml(fullNode.id)}</span>
-              <span class="blk-role-tag">${escapeHtml(shortBlockLabel(fullNode))}</span>
+              <span class="blk-human-role">${escapeHtml(shortBlockLabel(fullNode))}</span>
+              ${isLatestNode ? `<span class="latest-pin-chip">${fullNode.status === 'working' ? '🟢 进行中' : '📍 最新'}</span>` : ''}
             </div>
             <div class="blk-head-right">
-              <span class="blk-dur" ${fullNode.status === 'working' ? `data-started-at="${escapeHtml(fullNode.started_at)}"` : ''}>${escapeHtml(durLabel)}</span>
+              <span class="blk-id-muted">${escapeHtml(fullNode.id)}</span>
+              ${durLabel ? `<span class="blk-dur" ${fullNode.status === 'working' ? `data-started-at="${escapeHtml(fullNode.started_at)}"` : ''}>· ${escapeHtml(durLabel)}</span>` : ''}
               <span class="blk-status-dot bsd-${escapeHtml(fullNode.status)}"></span>
             </div>
           </div>
@@ -1212,12 +1255,8 @@ function renderVerticalTimeTreeCanvas(snap: BoardSnapshot, currentTopic: string)
             <span class="model-pill ${mpCls}">${escapeHtml(fullNode.worker_model)}</span>
             <span class="effort-pill ef-${escapeHtml(effKey)}">${escapeHtml(effLabel)}</span>
           </div>
-          <div class="blk-goal">${escapeHtml(goalText)}</div>
-          ${
-            outcomeText
-              ? `<div class="blk-outcome ${outCls}">✦ ${escapeHtml(outcomeText)}</div>`
-              : `<div class="blk-outcome">✦ ${escapeHtml(fullNode.status)}</div>`
-          }
+          <div class="blk-goal ${formattedOutcome ? '' : 'blk-goal-solo'}">${escapeHtml(goalText)}</div>
+          ${formattedOutcome ? `<div class="blk-outcome ${outCls}">${escapeHtml(formattedOutcome)}</div>` : ''}
         </div>
       `);
 
@@ -1439,6 +1478,36 @@ function renderVerticalTimeTreeCanvas(snap: BoardSnapshot, currentTopic: string)
       ></div>
     `);
 
+    // Record camera anchors for First Loop (top of history) and Latest/Running Node
+    for (const dn of dag.nodes) {
+      const fn = nodesById.get(dn.id);
+      const p = posMap.get(dn.id);
+      if (!fn || !p) continue;
+      const nk = nodeKey(fn);
+      if (!state.canvas.firstFocus && loopIdx === 0 && dn.col === 0) {
+        state.canvas.firstFocus = {
+          nodeKey: nk,
+          nodeId: fn.id,
+          cx: p.cx,
+          cy: p.topY + blockH / 2,
+          zoneTopY,
+          zoneBottomY,
+          loopContentW: taskContentW,
+        };
+      }
+      if (nk === targetLatestNodeKey) {
+        state.canvas.latestFocus = {
+          nodeKey: nk,
+          nodeId: fn.id,
+          cx: p.cx,
+          cy: p.topY + blockH / 2,
+          zoneTopY,
+          zoneBottomY,
+          loopContentW: taskContentW,
+        };
+      }
+    }
+
     cursorY = zoneBottomY + interLoopGapY;
   });
 
@@ -1462,12 +1531,14 @@ function renderVerticalTimeTreeCanvas(snap: BoardSnapshot, currentTopic: string)
         </svg>
         ${htmlItems.join('')}
       </div>
-      <div class="canvas-hint">按住拖动画布 · 滚轮缩放 · 悬停看完整文字</div>
+      <div class="canvas-hint">按住拖动画布 · 滚轮缩放 · 默认自动定位最新节点</div>
       <div class="canvas-hud" id="canvas-hud">
+        <button id="hud-latest-btn" class="hud-focus-btn" title="一键定位到最新/正在运行的节点（舒适阅读字号）">🎯 最新节点</button>
+        <button id="hud-first-btn" title="跳到历史最开头的第 1 轮 Loop">⏫ 开头</button>
         <button id="zoom-out-btn" title="缩小">−</button>
         <button id="zoom-reset-btn" title="重置为 100% 原始比例">${Math.round(state.canvas.scale * 100)}%</button>
         <button id="zoom-in-btn" title="放大">+</button>
-        <button id="zoom-fit-btn" title="自动缩放铺满当前窗口宽度">⊡ 适配窗口</button>
+        <button id="zoom-fit-btn" title="缩放查看整棵进程树全局总览">⊡ 全局</button>
       </div>
     </div>
   `;
@@ -1491,15 +1562,65 @@ function zoomCanvasAtPoint(newScaleRaw: number, focalX: number, focalY: number) 
   state.canvas.panX = focalX - (focalX - state.canvas.panX) * (newScale / oldScale);
   state.canvas.panY = focalY - (focalY - state.canvas.panY) * (newScale / oldScale);
   state.canvas.scale = newScale;
+  state.canvas.userPanned = true;
   applyCanvasTransformDom();
 }
 
-function fitCanvasToViewport(topicForRecord?: string) {
+function focusAnchorOnCanvas(anchor: CanvasFocusAnchor | null, topicForRecord?: string, isTopAnchor = false) {
+  const vp = document.getElementById('graph-viewport');
+  if (!vp) return;
+  const vw = vp.clientWidth;
+  const vh = vp.clientHeight;
+  if (vw <= 20 || vh <= 20) {
+    window.requestAnimationFrame(() => focusAnchorOnCanvas(anchor, topicForRecord, isTopAnchor));
+    return;
+  }
+  if (!anchor) {
+    fitEntireTreeToViewport(topicForRecord);
+    return;
+  }
+  // Size zoom comfortably to the target Loop's own width (never crushed to 35% by an older 3-branch Loop!)
+  const neededW = Math.max(360, anchor.loopContentW + 86);
+  const targetScale = Math.max(0.78, Math.min(1.0, (vw - 20) / neededW));
+  state.canvas.scale = targetScale;
+  state.canvas.panX = Math.round(vw / 2 - anchor.cx * targetScale);
+
+  if (isTopAnchor) {
+    state.canvas.panY = Math.round(14 - anchor.zoneTopY * targetScale);
+    state.canvas.userPanned = true;
+  } else {
+    let targetPanY = Math.round(vh * 0.44 - anchor.cy * targetScale);
+    const minBottomPanY = Math.round(vh - 52 - anchor.zoneBottomY * targetScale);
+    if (targetPanY < minBottomPanY) {
+      targetPanY = minBottomPanY;
+    }
+    if (state.canvas.stageH * targetScale <= vh - 24) {
+      targetPanY = 12;
+    }
+    state.canvas.panY = targetPanY;
+    state.canvas.userPanned = false;
+    state.canvas.lastFocusedNodeKey = anchor.nodeKey;
+  }
+  if (topicForRecord !== undefined) {
+    state.canvas.fittedTopic = topicForRecord;
+  }
+  applyCanvasTransformDom();
+}
+
+function focusLatestNodeOnCanvas(topicForRecord?: string) {
+  focusAnchorOnCanvas(state.canvas.latestFocus, topicForRecord, false);
+}
+
+function focusFirstNodeOnCanvas() {
+  focusAnchorOnCanvas(state.canvas.firstFocus, undefined, true);
+}
+
+function fitEntireTreeToViewport(topicForRecord?: string) {
   const vp = document.getElementById('graph-viewport');
   if (!vp) return;
   const vw = vp.clientWidth;
   if (vw <= 20) {
-    window.requestAnimationFrame(() => fitCanvasToViewport(topicForRecord));
+    window.requestAnimationFrame(() => fitEntireTreeToViewport(topicForRecord));
     return;
   }
   const sw = Math.max(200, state.canvas.stageW);
@@ -1508,6 +1629,7 @@ function fitCanvasToViewport(topicForRecord?: string) {
   state.canvas.scale = targetScale;
   state.canvas.panX = Math.round((vw - sw * targetScale) / 2);
   state.canvas.panY = 8;
+  state.canvas.userPanned = true;
   if (topicForRecord !== undefined) {
     state.canvas.fittedTopic = topicForRecord;
   }
@@ -2396,6 +2518,7 @@ function render() {
         ${
           state.activeTab === 'tree'
             ? `<div class="controls">
+                <button class="active-toggle" id="toolbar-latest-btn" title="一键跳转到最新/正在运行的节点">🎯 最新节点</button>
                 <button class="${state.showSideTools ? 'active-toggle' : ''}" id="toggle-tools-btn" title="显示/隐藏节点右侧的工具调用小方块">🛠️ 侧边工具</button>
                 <button id="toggle-order-btn" title="切换历史任务排列顺序（正在运行的任务始终置顶）">${state.chronologicalTasks ? '↓ 历史时间正序' : '↑ 运行中/最新置顶'}</button>
               </div>`
@@ -2441,7 +2564,12 @@ function render() {
 
   document.getElementById('toggle-order-btn')?.addEventListener('click', () => {
     state.chronologicalTasks = !state.chronologicalTasks;
+    state.canvas.fittedTopic = '';
     render();
+  });
+
+  document.getElementById('toolbar-latest-btn')?.addEventListener('click', () => {
+    focusLatestNodeOnCanvas(currentTopic);
   });
 
   document.getElementById('root-select')?.addEventListener('change', (ev) => {
@@ -2481,9 +2609,14 @@ function render() {
     });
   });
 
-  // Free Infinite Canvas: Pan, Wheel Zoom & HUD Controls
-  if (state.activeTab === 'tree' && currentTopic && state.canvas.fittedTopic !== currentTopic) {
-    fitCanvasToViewport(currentTopic);
+  // Free Infinite Canvas: Auto-focus on Latest Node upon opening/topic-switch or live new-step spawn!
+  if (state.activeTab === 'tree' && currentTopic) {
+    const lfKey = state.canvas.latestFocus?.nodeKey || '';
+    if (state.canvas.fittedTopic !== currentTopic) {
+      focusLatestNodeOnCanvas(currentTopic);
+    } else if (lfKey && lfKey !== state.canvas.lastFocusedNodeKey && !state.canvas.userPanned) {
+      focusLatestNodeOnCanvas(currentTopic);
+    }
   }
 
   const vpEl = document.getElementById('graph-viewport');
@@ -2538,9 +2671,19 @@ function render() {
     zoomCanvasAtPoint(1.0, cx, cy);
   });
 
+  document.getElementById('hud-latest-btn')?.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    focusLatestNodeOnCanvas(currentTopic);
+  });
+
+  document.getElementById('hud-first-btn')?.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    focusFirstNodeOnCanvas();
+  });
+
   document.getElementById('zoom-fit-btn')?.addEventListener('click', (ev) => {
     ev.stopPropagation();
-    fitCanvasToViewport(currentTopic);
+    fitEntireTreeToViewport(currentTopic);
   });
 
   document.getElementById('clear-filter-btn')?.addEventListener('click', () => {
@@ -2766,6 +2909,7 @@ function finishCanvasDrag() {
   state.canvas.didMove = false;
   document.getElementById('graph-viewport')?.classList.remove('is-panning');
   if (moved) {
+    state.canvas.userPanned = true;
     state.canvas.suppressClickUntil = Date.now() + 140;
   }
   if (state.pendingRender) {

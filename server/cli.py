@@ -118,6 +118,8 @@ def main(argv: List[str] | None = None) -> int:
     p_step.add_argument("--research-line", default=None, help="Canonical AITP research line (e.g. 超薄CuC)")
     p_step.add_argument("--project", dest="project_name", default=None, help="Non-research multi-agent project name")
     p_step.add_argument("--track-kind", choices=["auto", "research", "project"], default=None)
+    p_step.add_argument("--human-goal", default=None, help="Plain-Chinese 1-sentence goal for Block display")
+    p_step.add_argument("--human-outcome", default=None, help="Plain-Chinese 1-sentence outcome for Block display")
     p_step.add_argument("--spill-root", default=engine.DEFAULT_SPILL_ROOT)
 
     p_line = sub.add_parser("set-line", help="Assign or override canonical research line or project track for a Mandate")
@@ -201,6 +203,8 @@ def main(argv: List[str] | None = None) -> int:
             research_line=args.research_line,
             project_name=args.project_name,
             track_kind=args.track_kind,
+            human_goal=args.human_goal,
+            human_outcome=args.human_outcome,
             spill_root=args.spill_root,
         )
     elif args.cmd == "reply":
@@ -264,6 +268,8 @@ def main(argv: List[str] | None = None) -> int:
             research_line=args.research_line,
             project_name=args.project_name,
             track_kind=args.track_kind,
+            human_goal=args.human_goal,
+            human_outcome=args.human_outcome,
             spill_root=args.spill_root,
         )
     elif args.cmd == "set-line":
